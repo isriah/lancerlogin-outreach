@@ -17,8 +17,8 @@ const text = await import("../src/dashboard/outreach-publication-destinations.ts
 const destination = (provider, overrides = {}) => ({ provider, configured: true, automatic: false, waiting: 0, failed: 0, latestProblem: null, ...overrides });
 
 test("the automatic publication card names one switch per destination and how each is doing", () => {
-  assert.equal(text.switchLabel("discord"), "Publish Events to Discord automatically");
-  assert.equal(text.switchLabel("google_calendar"), "Publish Events to Google Calendar automatically");
+  assert.equal(text.switchLabel("discord", true), "Automatic publishing to Discord is on");
+  assert.equal(text.switchLabel("google_calendar", false), "Automatic publishing to Google Calendar is off");
   assert.deepEqual(text.publicationProviderOrder, ["discord", "google_calendar"]);
   assert.equal(`${text.notSetUpText} ${text.integrationsLinkText}.`, "Not set up. Set it up in Settings > Integrations.");
   assert.equal(text.integrationsHref, "/settings/integrations");

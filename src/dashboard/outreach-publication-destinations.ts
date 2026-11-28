@@ -11,7 +11,8 @@ export const publicationProviderLabels: Record<PublicationProvider, string> = { 
 export const publicationProviderOrder: PublicationProvider[] = ["discord", "google_calendar"];
 export const integrationsHref = "/settings/integrations";
 
-export const switchLabel = (provider: PublicationProvider) => `Publish Events to ${publicationProviderLabels[provider]} automatically`;
+/** The switch names what is saved now; it saves as soon as it is flipped, so there is no pending state. */
+export const switchLabel = (provider: PublicationProvider, on: boolean) => `Automatic publishing to ${publicationProviderLabels[provider]} is ${on ? "on" : "off"}`;
 export const notSetUpText = "Not set up. Set it up in";
 export const integrationsLinkText = "Settings > Integrations";
 export const deliveryText = (destination: Pick<PublicationDestination, "waiting" | "failed">) => `${destination.waiting} waiting · ${destination.failed} need another attempt`;
