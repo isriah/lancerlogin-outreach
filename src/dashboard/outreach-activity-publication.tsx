@@ -155,7 +155,7 @@ export function OutreachAutomaticPublicationSetting() {
       const destination = status.destinations.find((item) => item.provider === provider); if (!destination) return null;
       const helpId = `automatic-outreach-publication-${provider}`;
       return <div className="outreach-stack outreach-publication-destination-setting" key={provider} data-provider={provider}>
-        <label className="settings-checkbox"><input className="ui-checkbox" type="checkbox" role="switch" checked={destination.automatic} disabled={switchDisabled(destination, busy)} aria-describedby={helpId} onChange={(event) => void change(provider, event.target.checked)} /> {switchLabel(provider)}</label>
+        <label className="settings-checkbox"><input className="ui-checkbox" type="checkbox" role="switch" checked={destination.automatic} disabled={switchDisabled(destination, busy)} aria-describedby={helpId} onChange={(event) => void change(provider, event.target.checked)} /> {switchLabel(provider, destination.automatic)}</label>
         <div id={helpId} className="field-help">{!destination.configured ? <p>{notSetUpText} <AppLink href={integrationsHref} navigate={navigate}>{integrationsLinkText}</AppLink>.</p> : <><p>{deliveryText(destination)}</p>{destination.latestProblem && <p>{latestProblemText(destination.latestProblem)}</p>}</>}</div>
       </div>;
     })}
