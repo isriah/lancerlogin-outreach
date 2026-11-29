@@ -18,7 +18,7 @@ Outreach is LancerLogin's first official plugin. Every installation build includ
 ```
 
 - Pins are always full commit SHAs. Tags and branches are refused. Choose a release, then pin the commit it points to.
-- From a LancerLogin Core checkout, `npm run plugins:resolve -- --selection path/to/lancerlogin.modules.json --track stable --module hour-tracking` writes the commit of the newest stable release into the selection. Use `--track beta` or `--track nightly` for the other tracks.
+- From a LancerLogin Core checkout, `npm run plugins:resolve -- --selection path/to/lancerlogin.modules.json --track stable --module hour-tracking` writes the commit of the newest stable release into the selection. Use `--track beta` for the beta track.
 - This repository is public, so the deployment repository needs no token to fetch this plugin. `LANCERLOGIN_PLUGIN_TOKEN` only matters for private plugins.
 
 ## Compatibility
@@ -103,12 +103,10 @@ Releases follow the same rules as LancerLogin itself. The highest version wins, 
 
 | Track | Tags | Offered to | Use for |
 | --- | --- | --- | --- |
-| Stable | `vX.Y.Z` | Stable, Beta and Nightly | Production installations |
-| Beta | `vX.Y.Z-beta.N`, GitHub prerelease | Beta and Nightly | Installations that opted in to early releases |
-| Nightly | `vX.Y.Z-nightly.YYYYMMDD`, GitHub prerelease | Nightly only | **Test installations only** |
+| Stable | `vX.Y.Z` | Stable and Beta | Production installations |
+| Beta | `vX.Y.Z-beta.N`, GitHub prerelease | Beta | Installations that opted in to early releases |
 
 - `1.1.0-beta.10` follows `1.1.0-beta.9`, and `1.1.0` follows every `1.1.0-beta.N`.
-- A nightly sorts below every beta of the same version and is never offered to the Stable or Beta tracks. Nightly builds come straight from `main`, have generated notes and receive no review beyond automated verification. Never pin one on an installation people depend on.
 - Published releases are immutable. A tag is never moved or reused, and a published release is never replaced.
 
 Patch notes for each stable and beta release are in [docs/releases](docs/releases/README.md); [CHANGELOG.md](CHANGELOG.md) summarizes every release.
@@ -117,7 +115,7 @@ Patch notes for each stable and beta release are in [docs/releases](docs/release
 
 **Verify** (`.github/workflows/ci.yml`) runs on every push to `main`, every pull request and on demand. It checks out the LancerLogin Core commit pinned in `.github/plugin-release.json` from the public [isriah/LancerLogin](https://github.com/isriah/LancerLogin) repository (currently Core `v2.1.0-beta.10`, pinned by its full commit SHA; the tag is recorded beside it for people), composes this plugin commit into it and runs Core's acceptance module gate for `hour-tracking` (`npm run verify:module -- acceptance hour-tracking`): the plugin's Core-side tests, browser specs, typechecks and builds. Plugin tests cannot skip in CI.
 
-Verify also runs a second, non-blocking entry, **verify against Core main**: the same checks with this commit composed into the `main` branch of that Core repository. It shows a change in Core that breaks this plugin before the pin moves. Core main can change without this plugin changing, so a failure there doesn't block pull requests, releases or nightly builds (they require the pinned `verify` job), but it is a warning to act on: fix the plugin, or report the Core change.
+Verify also runs a second, non-blocking entry, **verify against Core main**: the same checks with this commit composed into the `main` branch of that Core repository. It shows a change in Core that breaks this plugin before the pin moves. Core main can change without this plugin changing, so a failure there doesn't block pull requests or releases (they require the pinned `verify` job), but it is a warning to act on: fix the plugin, or report the Core change.
 
 No repository secrets are needed. Core and every plugin it composes are public; `scripts/verify-with-core.mjs` clones the other plugins Core pins anonymously. Two optional secrets are used only when set, for a Core pin that is ever private again: `LANCERLOGIN_CORE_TOKEN` (Contents: read on that Core repository) and `LANCERLOGIN_PLUGIN_TOKEN` (read access to private plugin repositories that Core composes).
 
@@ -133,8 +131,6 @@ Run the same gate locally from a clean commit with a Core checkout beside it: `g
 4. **Release plugin** (`.github/workflows/release.yml`) checks the version, notes, changelog and release commit, requires the successful Verify run for that exact commit, and prepares a draft release with the patch notes.
 5. Publish from a checkout of this repository with your GitHub CLI login: `node scripts/plugin-release.mjs publish vX.Y.Z` to check, then `node scripts/plugin-release.mjs publish vX.Y.Z --publish`. Publication requires immutable releases to be enabled, rechecks the tag, commit, Verify run and notes, publishes beta releases as prereleases, and makes a stable release Latest only when it is higher than the current Latest.
 6. Update Outreach's pin in LancerLogin Core's `scripts/official-modules.json` with `npm run plugins:resolve -- --selection scripts/official-modules.json --track stable` in a Core change, so the next LancerLogin release ships it.
-
-**Nightly plugin build** (`.github/workflows/nightly.yml`) runs daily and on demand from `main`. It publishes `vX.Y.Z-nightly.YYYYMMDD` only when `main` has commits that are not in any release and Verify passed for that exact commit. Its version is above every stable and beta release, so the Nightly track always offers it, and its notes list the commits since the previous release. It never becomes Latest.
 
 ## License
 
