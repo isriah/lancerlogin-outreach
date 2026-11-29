@@ -2,6 +2,10 @@
 
 All notable changes to the LancerLogin Outreach plugin. Versions follow LancerLogin's release rules: stable `X.Y.Z`, beta `X.Y.Z-beta.N`. Testing-only nightly builds (`X.Y.Z-nightly.YYYYMMDD`) are not listed here; their GitHub prereleases list their commits. Full patch notes for each release are in [docs/releases](docs/releases/README.md).
 
+## [1.4.1] - 2026-11-28
+
+The two switches under **Automatic activity publication** in **Settings > Modules > Outreach** name their saved state ("Automatic publishing to Discord is on" or "is off") instead of showing one fixed label. They still save as soon as they are changed. Works with the same Core releases as 1.4.0. [Release notes](docs/releases/v1.4.1.md).
+
 ## [1.4.0] - 2026-11-20
 
 Members can run **`/outreach-report`** in Discord to privately see their own counted Outreach participation: hours, distinct activities and entries since the Outreach reporting start date (operational baseline), by activity type, with an all-time line (all-time totals when no start date is set), their 5 most recent entries with full receipt references for `/outreach-correction`, and how many correction requests are still open. It needs a Discord account linked to exactly one active roster member. No migration; Outreach backup version 5 and the supported LancerLogin Core range `>=2.1.0-beta.7 <3.0.0` (module SDK 1.5.0) are unchanged. See [v1.4.0](docs/releases/v1.4.0.md).
