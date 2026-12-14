@@ -91,6 +91,6 @@ test("Discord publishing is offered only until the Event starts", async () => {
 
 test("the activity calendar opens a one-activity day, and the public form lists reopened activities plainly", () => {
   assert.match(source("dashboard/outreach-workspace.tsx"), /desktopDayOpen=\{item => \(\{ label: `opens activity \$\{item\.title\}`, \.\.\.\(activityHref \? \{ href: activityHref\(item\.id\) \} : \{\}\), open: \(\) => openActivity\(item\.id\) \}\)\}/);
-  assert.match(source("dashboard.tsx"), /activityHref=\{activityPath\}/);
-  assert.doesNotMatch(source("dashboard/public-outreach-form.tsx"), /reopened by Staff/);
+  assert.match(source("dashboard.tsx"), /activityHref=\{\(id\) => `\/hours\/activities\/\$\{encodeURIComponent\(id\)\}`\}/);
+  assert.doesNotMatch(source("dashboard/public-outreach-form.tsx"), /item\.reopened|" - reopened/);
 });

@@ -44,6 +44,7 @@ const endAfterStart = (startLocal: string) => {
   return start === undefined ? undefined : localTime(Math.min(start + 60, 23 * 60 + 55));
 };
 
+// An activity reopened by Staff is listed like any other: its choice does not say so.
 export function PublicOutreachForm() {
   const [context, setContext] = useState<Context>(); const [activities, setActivities] = useState<Activity[]>([]);
   const [memberExternalId, setMemberExternalId] = useState(""); const [activityId, setActivityId] = useState("");
