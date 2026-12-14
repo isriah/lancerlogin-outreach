@@ -3,6 +3,7 @@ import { resolveCivilTime, type CivilTimeOccurrence } from "@lancerlogin/module-
 import { dashboardApi as api } from "@lancerlogin/module-sdk/dashboard";
 import { AppLink, usePath } from "@lancerlogin/module-sdk/dashboard";
 import { useTimeFieldTab } from "./outreach-time-field-tab.ts";
+import { discordAcceptsEvent } from "./outreach-publication-timing.ts";
 import { backfillButtonText, backfillConfirmText, backfillDestinations, backfillHelp, backfillResultText, deliveryText, integrationsHref, integrationsLinkText, latestProblemText, noBackfillDestinationText, notSetUpText, parsePublicationDestinations, publicationProviderOrder, retryingAtText, switchDisabled, switchLabel, switchNotice, type BackfillPage, type PublicationDestinations, type PublicationProvider } from "./outreach-publication-destinations.ts";
 
 export type OutreachEventSchedule = {
@@ -70,7 +71,7 @@ function PublicationIcon({ provider }: { provider: "google_calendar" | "discord"
   return <svg aria-hidden="true" viewBox="0 0 24 24" className="outreach-publication-icon" data-provider={provider}>{provider === "google_calendar" ? <><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M7 2v5M17 2v5M3 10h18M7 14h3M14 14h3M7 17h3" /></> : <path d={discordMarkPath} fill="currentColor" stroke="none" />}</svg>;
 }
 
-export function ActivityPublicationControls({ activity, publication, providers, onChanged, setNotice }: { activity: { id: string; revision: number; serviceDate: string; archived?: boolean } & OutreachEventSchedule; publication?: OutreachActivityPublication; providers: OutreachPublicationProviders; onChanged: () => Promise<void>; setNotice: (notice: Notice) => void }) {
+export function ActivityPublicationControls({ activity, publication, providers, timeZone, today, onChanged, setNotice }: { activity: { id: string; revision: number; serviceDate: string; archived?: boolean } & OutreachEventSchedule; publication?: OutreachActivityPublication; providers: OutreachPublicationProviders; timeZone: string; today: string; onChanged: () => Promise<void>; setNotice: (notice: Notice) => void }) {
   const [saving, setSaving] = useState(false); const [menu, setMenu] = useState<string | null>(null); const container = useRef<HTMLDivElement>(null);
   const [current, setCurrent] = useState(publication);
   useEffect(() => { setCurrent(publication); }, [publication]);
@@ -104,9 +105,12 @@ export function ActivityPublicationControls({ activity, publication, providers, 
     const error = current?.[provider.error];
     // A failed delivery with a next attempt retries by itself; one without waits for Retry.
     const retrying = status === "failed" ? retryingAtText(current?.[provider.nextAttemptAt]) : null;
+    // Discord refuses an Event that has started, so from then on only what is already there is shown, and it can only be removed.
+    const accepted = provider.key !== "discord" || discordAcceptsEvent(activity, timeZone, today);
+    if (!accepted && !present && !pending && status !== "failed") return null;
     return <div className="outreach-publication-destination" key={provider.key}>
       <button className="ui-button outreach-publication-trigger" data-provider={provider.key} data-published={present} type="button" disabled={saving || pending || Boolean(activity.archived) && !(status === "failed" && action === "delete")} aria-label={`${provider.label}: ${label}`} aria-expanded={menu === provider.key} title={`${provider.label}: ${label}${error ? ` - ${error}` : ""}${retrying ? ` ${retrying}.` : ""}`} onClick={() => present || status === "failed" ? setMenu(menu === provider.key ? null : provider.key) : void act(provider.key, "publish")}><PublicationIcon provider={provider.key} /><span className="outreach-publication-mark" aria-hidden="true">{status === "failed" ? "!" : pending ? "◷" : present ? "✓" : "+"}</span></button>
-      {menu === provider.key && <div className="ui-card outreach-publication-menu" role="group" aria-label={`${provider.label} publication actions`}><strong>{provider.label}</strong><span>{label}</span>{error && <p className="field-help">{error}</p>}{retrying && <p className="field-help">{retrying}</p>}{status === "failed" && <button className="ui-button" type="button" disabled={saving} onClick={() => void act(provider.key, "retry")}>Retry {provider.label}</button>}{!activity.archived && <><button className="ui-button" type="button" disabled={saving} onClick={() => void act(provider.key, "publish")}>Update {provider.label}</button>{present && <button className="ui-button ui-button--danger" type="button" disabled={saving} onClick={() => void act(provider.key, "delete")}>Unpublish {provider.label}</button>}</>}</div>}
+      {menu === provider.key && <div className="ui-card outreach-publication-menu" role="group" aria-label={`${provider.label} publication actions`}><strong>{provider.label}</strong><span>{label}</span>{error && <p className="field-help">{error}</p>}{retrying && <p className="field-help">{retrying}</p>}{status === "failed" && (accepted || action === "delete") && <button className="ui-button" type="button" disabled={saving} onClick={() => void act(provider.key, "retry")}>Retry {provider.label}</button>}{!activity.archived && <>{accepted && <button className="ui-button" type="button" disabled={saving} onClick={() => void act(provider.key, "publish")}>Update {provider.label}</button>}{present && <button className="ui-button ui-button--danger" type="button" disabled={saving} onClick={() => void act(provider.key, "delete")}>Unpublish {provider.label}</button>}</>}</div>}
     </div>;
   })}</div>;
 }
