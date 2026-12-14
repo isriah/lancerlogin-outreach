@@ -68,3 +68,29 @@ test("the settings card and activity controls use those texts", () => {
   assert.match(publication, /retryingAtText\(current\?\.\[provider\.nextAttemptAt\]\)/);
   assert.match(publication, /Team Support and Other Service activities are never published\./);
 });
+
+test("Discord publishing is offered only until the Event starts", async () => {
+  await import("./helpers/sdk.mjs");
+  const { discordAcceptsEvent } = await import("../src/dashboard/outreach-publication-timing.ts");
+  const zone = "America/Los_Angeles"; const timed = { serviceDate: "2026-12-14", eventStartLocal: "17:00", eventStartOccurrence: null };
+  const start = Date.parse("2026-12-15T01:00:00.000Z");
+  assert.equal(discordAcceptsEvent(timed, zone, "2026-12-14", start - 1), true);
+  assert.equal(discordAcceptsEvent(timed, zone, "2026-12-14", start), false, "Discord refuses an Event from its start time, even while it is in progress");
+  // An all-day Event starts at midnight of its date, so it is offered only before that day.
+  const allDay = { serviceDate: "2026-12-14", eventStartLocal: null, eventStartOccurrence: null };
+  assert.equal(discordAcceptsEvent(allDay, zone, "2026-12-13"), true);
+  assert.equal(discordAcceptsEvent(allDay, zone, "2026-12-14"), false);
+  // A time that cannot be resolved falls back to the date.
+  assert.equal(discordAcceptsEvent({ ...timed, eventStartLocal: "bad" }, zone, "2026-12-13"), true);
+  const publication = source("dashboard/outreach-activity-publication.tsx");
+  assert.match(publication, /if \(!accepted && !present && !pending && status !== "failed"\) return null;/);
+  assert.match(publication, /\{accepted && <button className="ui-button" type="button" disabled=\{saving\} onClick=\{\(\) => void act\(provider\.key, "publish"\)\}>Update \{provider\.label\}/);
+  assert.match(publication, /status === "failed" && \(accepted \|\| action === "delete"\)/);
+  assert.match(publication, /\{present && <button className="ui-button ui-button--danger" type="button" disabled=\{saving\} onClick=\{\(\) => void act\(provider\.key, "delete"\)\}>Unpublish/, "an Event already on Discord can still be removed");
+});
+
+test("the activity calendar opens a one-activity day, and the public form lists reopened activities plainly", () => {
+  assert.match(source("dashboard/outreach-workspace.tsx"), /desktopDayOpen=\{item => \(\{ label: `opens activity \$\{item\.title\}`, \.\.\.\(activityHref \? \{ href: activityHref\(item\.id\) \} : \{\}\), open: \(\) => openActivity\(item\.id\) \}\)\}/);
+  assert.match(source("dashboard.tsx"), /activityHref=\{\(id\) => `\/hours\/activities\/\$\{encodeURIComponent\(id\)\}`\}/);
+  assert.doesNotMatch(source("dashboard/public-outreach-form.tsx"), /item\.reopened|" - reopened/);
+});

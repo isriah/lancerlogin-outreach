@@ -11,7 +11,7 @@ import { PublicOutreachForm } from "./dashboard/public-outreach-form";
 import "./outreach.css";
 
 function workspace({ role, navigate, params }: DashboardPageContext) {
-  return <OutreachWorkspace activityId={params.activityId} isAdmin={role === "admin"} onOpenActivity={(id) => navigate(`/hours/activities/${encodeURIComponent(id)}`)} />;
+  return <OutreachWorkspace activityId={params.activityId} isAdmin={role === "admin"} onOpenActivity={(id) => navigate(`/hours/activities/${encodeURIComponent(id)}`)} activityHref={(id) => `/hours/activities/${encodeURIComponent(id)}`} />;
 }
 
 function OutreachSetupSettings({ onOpenSetup, isAdmin }: { onOpenSetup?: () => void; isAdmin: boolean }) { return <section className="settings-page settings-guided-setup" aria-labelledby="outreach-settings-title"><div className="page-intro"><h1 id="outreach-settings-title">Outreach</h1><p>Configure defaults and manage supported teams and labels.</p></div><OutreachSettings isAdmin={isAdmin} onOpenSetup={onOpenSetup} /></section>; }
