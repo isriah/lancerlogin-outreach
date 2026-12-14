@@ -2,6 +2,10 @@
 
 All notable changes to the LancerLogin Outreach plugin. Versions follow LancerLogin's release rules: stable `X.Y.Z`, beta `X.Y.Z-beta.N`. Full patch notes for each release are in [docs/releases](docs/releases/README.md).
 
+## [1.4.2] - 2026-12-14
+
+On a computer, a day with exactly one activity in the **Activity calendar** opens that activity, as a one-meeting day does on the Dashboard. An Event that has started no longer offers publishing to Discord, which Discord would refuse; an Event already there can still be unpublished. The public participation form lists a reopened activity by date and title only, without "- reopened by Staff". Works with the same Core releases as 1.4.1; no migration. [Release notes](docs/releases/v1.4.2.md).
+
 ## [1.4.1] - 2026-11-28
 
 The two switches under **Automatic activity publication** in **Settings > Modules > Outreach** name their saved state ("Automatic publishing to Discord is on" or "is off") instead of showing one fixed label. They still save as soon as they are changed. Works with the same Core releases as 1.4.0. [Release notes](docs/releases/v1.4.1.md).
