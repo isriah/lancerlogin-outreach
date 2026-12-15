@@ -1,7 +1,7 @@
-import { instantToCivil } from "@lancerlogin/module-sdk";
+import { addCalendarDays, instantToCivil } from "@lancerlogin/module-sdk";
 import type { D1Database } from "@lancerlogin/module-sdk/api";
 import { HttpError } from "@lancerlogin/module-sdk/api";
-import type { DiscordModuleInteraction, DiscordModuleInteractionHandler } from "@lancerlogin/module-sdk/api";
+import type { DiscordModuleAutocompleteHandler, DiscordModuleInteraction, DiscordModuleInteractionHandler } from "@lancerlogin/module-sdk/api";
 import { submitOutreachEntry } from "./outreach-entries.ts";
 import { requestOutreachCorrection } from "./outreach-review.ts";
 import { outreachDiscordReport, outreachReportText, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
@@ -63,6 +63,38 @@ async function todaysEvent(db: D1Database, today: string): Promise<Activity> {
   if (events.length > listedEvents) lines.push("- and more");
   throw new HttpError(400, `There is more than one Outreach event today. Run /outreach-submit again and add one as the activity:\n${lines.join("\n")}`);
 }
+
+/** Discord's limits: 25 suggestions, and 100 characters for the text of each. */
+const suggestedActivities = 25;
+const suggestionLength = 100;
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "Library Demo · Today" or "Library Demo · Dec 15", with the year when it is not this one. A long title is cut so the date always shows. */
+function suggestionName(activity: Activity, today: string) {
+  const [year, month, day] = activity.serviceDate.split("-");
+  const date = activity.serviceDate === today ? "Today" : `${months[Number(month) - 1]} ${Number(day)}${year === today.slice(0, 4) ? "" : `, ${year}`}`;
+  const title = activity.title.replace(/\s+/g, " ").trim() || "Untitled activity"; const room = suggestionLength - date.length - 3;
+  return `${title.length > room ? `${title.slice(0, room - 1)}…` : title} · ${date}`;
+}
+
+/**
+ * The activities a linked member may log now, for the activity option of /outreach-submit: inside the reporting window or
+ * reopened, never archived or in the future. Today's Events come first, then the newest. An account that is not linked to
+ * exactly one active member gets none. The value is the activity's reference, so shared and long titles stay exact.
+ */
+const suggestActivities: DiscordModuleAutocompleteHandler = async (db, { option, value, discordUserId: account }, now) => {
+  if (option !== "activity") return [];
+  const settings = await db.prepare(`SELECT e.reporting_days AS reportingDays,s.time_zone AS timeZone FROM hours_entry_settings e JOIN organization_settings s ON s.installation_id=e.installation_id
+    WHERE e.installation_id='primary' AND (SELECT COUNT(*) FROM members WHERE installation_id='primary' AND discord_user_id=?)=1
+      AND EXISTS(SELECT 1 FROM members WHERE installation_id='primary' AND discord_user_id=? AND active=1)`).bind(account, account).first<{ reportingDays: number; timeZone: string }>();
+  if (!settings) return [];
+  const today = instantToCivil(now, settings.timeZone).date; const earliest = addCalendarDays(today, 1 - Number(settings.reportingDays));
+  const result = await db.prepare(`SELECT a.id,a.title,a.service_date AS serviceDate FROM hours_activities a
+    WHERE a.installation_id='primary' AND a.archived=0 AND a.service_date<=? AND instr(lower(a.title),lower(?))>0
+      AND (a.service_date>=? OR EXISTS(SELECT 1 FROM hours_reopen_windows w WHERE w.installation_id='primary' AND w.revoked=0 AND w.starts_ms<=? AND w.expires_ms>? AND (w.activity_id IS NULL OR w.activity_id=a.id)))
+    ORDER BY (a.service_date=? AND a.mode='event') DESC,a.service_date DESC,a.title COLLATE NOCASE,a.id LIMIT ?`).bind(today, value.trim(), earliest, now, now, today, suggestedActivities).all<Activity>();
+  return (result.results ?? []).map((activity) => ({ name: suggestionName(activity, today), value: activity.id }));
+};
 
 async function submit(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
   const options = commandOptions(interaction, ["activity", "start", "end", "notes"]); const identity = linkedIdentity(interaction);
@@ -134,3 +166,5 @@ export const outreachDiscordHandlers: Readonly<Record<string, DiscordModuleInter
   "outreach-correction": correction,
   "outreach-report": report,
 });
+
+export const outreachDiscordAutocomplete: Readonly<Record<string, DiscordModuleAutocompleteHandler>> = Object.freeze({ "outreach-submit": suggestActivities });

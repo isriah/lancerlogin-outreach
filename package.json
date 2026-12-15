@@ -34,7 +34,7 @@
     ]
   },
   "peerDependencies": {
-    "@lancerlogin/module-sdk": "^1.5.0",
+    "@lancerlogin/module-sdk": "^1.16.0",
     "react": "^19.1.1"
   }
 }
