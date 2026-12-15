@@ -70,9 +70,9 @@ const manifest = defineModuleManifest({
   jobs: [{ id: "hour-tracking.publication", interval: 300_000, label: "Outreach event publication" }],
   discordCommands: [
     { name: "outreach-submit", type: 1, description: "Record completed Outreach participation for your linked member", options: [
-      { name: "activity", description: "Dated Outreach activity reference or exact title", type: 3, required: true },
       { name: "start", description: "Local start time in HH:MM format", type: 3, required: true },
       { name: "end", description: "Local end time in HH:MM format", type: 3, required: true },
+      { name: "activity", description: "Exact title or reference; leave out for today's event", type: 3 },
       { name: "notes", description: "Private task notes for Staff", type: 3 },
     ] },
     { name: "outreach-correction", type: 1, description: "Ask Staff to review linked Outreach participation", options: [

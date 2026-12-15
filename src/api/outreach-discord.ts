@@ -1,11 +1,12 @@
+import { instantToCivil } from "@lancerlogin/module-sdk";
 import type { D1Database } from "@lancerlogin/module-sdk/api";
 import { HttpError } from "@lancerlogin/module-sdk/api";
 import type { DiscordModuleInteraction, DiscordModuleInteractionHandler } from "@lancerlogin/module-sdk/api";
 import { submitOutreachEntry } from "./outreach-entries.ts";
 import { requestOutreachCorrection } from "./outreach-review.ts";
-import { outreachDiscordReport, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
+import { outreachDiscordReport, outreachReportText, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
 
-type Row = { id: string; serviceDate: string };
+type Activity = { id: string; title: string; serviceDate: string };
 
 function commandOptions(interaction: DiscordModuleInteraction, allowed: readonly string[]) {
   const values = new Map<string, string>();
@@ -30,22 +31,53 @@ function linkedIdentity(interaction: DiscordModuleInteraction) {
   return { discordUserId: value, idempotencyKey: `discord:${interaction.id}` };
 }
 
+/** Today's Events listed when the member has to choose one; 8 full-length titles with references fit Discord's limit. */
+const listedEvents = 8;
+const shownTitle = (activity: Activity) => outreachReportText(activity.title, 150) || "Untitled activity";
+
+/** The activity a member named by its reference or exact title. A title several dated activities share means today's. */
+async function namedActivity(db: D1Database, reference: string, today: string): Promise<Activity> {
+  const result = await db.prepare(`SELECT id,title,service_date AS serviceDate FROM hours_activities
+    WHERE installation_id='primary' AND archived=0 AND (id=? OR title=? COLLATE NOCASE) ORDER BY (id=?) DESC,(service_date=?) DESC,id LIMIT 3`).bind(reference, reference, reference, today).all<Activity>();
+  const matches = result.results ?? [];
+  const exact = matches.filter((activity) => activity.id === reference);
+  const todays = matches.filter((activity) => activity.serviceDate === today);
+  const chosen = exact.length ? exact : todays.length ? todays : matches;
+  if (chosen.length !== 1) throw new HttpError(400, "Choose one eligible dated activity using its reference or exact title.");
+  return chosen[0]!;
+}
+
+/** Today's only Event in the organization's time zone, for a member who named no activity. */
+async function todaysEvent(db: D1Database, today: string): Promise<Activity> {
+  const result = await db.prepare(`SELECT id,title,service_date AS serviceDate FROM hours_activities
+    WHERE installation_id='primary' AND archived=0 AND mode='event' AND service_date=? ORDER BY event_start_local,title COLLATE NOCASE,id LIMIT ?`).bind(today, listedEvents + 1).all<Activity>();
+  const events = result.results ?? [];
+  if (!events.length) throw new HttpError(400, "There is no Outreach event today. To log another day, run /outreach-submit again and add the activity's exact title.");
+  if (events.length === 1) return events[0]!;
+  // A title that Discord formatting changes, or that two Events share, can only be chosen by its reference.
+  const key = (activity: Activity) => activity.title.toLowerCase();
+  const lines = events.slice(0, listedEvents).map((activity) => {
+    const title = shownTitle(activity); const unique = title === activity.title && events.filter((other) => key(other) === key(activity)).length === 1;
+    return `- ${title}${unique ? "" : ` (reference ${activity.id})`}`;
+  });
+  if (events.length > listedEvents) lines.push("- and more");
+  throw new HttpError(400, `There is more than one Outreach event today. Run /outreach-submit again and add one as the activity:\n${lines.join("\n")}`);
+}
+
 async function submit(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
   const options = commandOptions(interaction, ["activity", "start", "end", "notes"]); const identity = linkedIdentity(interaction);
   const reference = options.get("activity") ?? ""; const startLocal = options.get("start") ?? ""; const endLocal = options.get("end") ?? "";
-  if (!reference || !startLocal || !endLocal) throw new HttpError(400, "Choose an activity and provide start and end times.");
-  const result = await db.prepare(`SELECT id,service_date AS serviceDate FROM hours_activities
-    WHERE installation_id='primary' AND archived=0 AND (id=? OR title=? COLLATE NOCASE) ORDER BY id LIMIT 2`).bind(reference, reference).all<Row>();
-  const activities = result.results ?? [];
-  if (activities.length !== 1) throw new HttpError(400, "Choose one eligible dated activity using its reference or exact title.");
-  const activity = activities[0]!; const settings = await db.prepare("SELECT time_zone AS timeZone FROM organization_settings WHERE installation_id='primary'").first<{ timeZone: string }>();
+  if (!startLocal || !endLocal) throw new HttpError(400, "Provide start and end times.");
+  const settings = await db.prepare("SELECT time_zone AS timeZone FROM organization_settings WHERE installation_id='primary'").first<{ timeZone: string }>();
   if (!settings) throw new HttpError(409, "Outreach settings are unavailable.");
+  const today = instantToCivil(now, settings.timeZone).date;
+  const activity = reference ? await namedActivity(db, reference, today) : await todaysEvent(db, today);
   const saved = await submitOutreachEntry(db, { channel: "discord", discordUserId: identity.discordUserId }, {
     activityId: activity.id, serviceDate: activity.serviceDate, startLocal, endLocal,
     taskNotes: options.get("notes") ?? "", idempotencyKey: identity.idempotencyKey, expectedTimeZone: settings.timeZone,
   }, now);
   const receipt = saved.body as { id: string; serviceDate: string; durationMinutes: number };
-  return `${saved.status === 200 ? "This exact submission was already recorded" : "Participation recorded"}: ${receipt.durationMinutes} minutes on ${receipt.serviceDate}. Receipt: ${receipt.id}`;
+  return `${saved.status === 200 ? "This exact submission was already recorded" : "Participation recorded"}: ${receipt.durationMinutes} minutes for ${shownTitle(activity)} on ${receipt.serviceDate}. Receipt: ${receipt.id}`;
 }
 
 async function correction(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
