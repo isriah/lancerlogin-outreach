@@ -245,3 +245,13 @@
 /* The CSV import dialog uses the shared ui-button pattern but keeps the size of Core's meeting import controls. */
 .app :where([data-module="hour-tracking"]) .outreach-activity-import-dialog button.ui-button { padding-inline: var(--space-3); font-size: inherit; }
 .app :where([data-module="hour-tracking"]) .outreach-activity-import-dialog .dialog-heading > button.ui-button { padding: var(--space-1); font-size: 1.4rem; }
+/* An open check-in: the chip sits beside the buttons on a wide page and beside the name on a phone. */
+:where([data-module="hour-tracking"]) .outreach-check-in-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; grid-template-areas: "name chip actions" "detail chip actions"; align-items: center; column-gap: var(--space-3); overflow-wrap: anywhere; }
+:where([data-module="hour-tracking"]) .outreach-check-in-row > strong { grid-area: name; align-self: end; }
+:where([data-module="hour-tracking"]) .outreach-check-in-row > .status-pill { grid-area: chip; }
+:where([data-module="hour-tracking"]) .outreach-check-in-row > p { grid-area: detail; align-self: start; }
+:where([data-module="hour-tracking"]) .outreach-check-in-row > .module-actions { grid-area: actions; flex-wrap: nowrap; margin: 0; }
+@media(max-width:760px) {
+  :where([data-module="hour-tracking"]) .outreach-check-in-row { grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "name chip" "detail detail" "actions actions"; row-gap: var(--space-2); }
+  :where([data-module="hour-tracking"]) .outreach-check-in-row > strong { align-self: center; }
+}

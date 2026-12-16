@@ -62,8 +62,8 @@ export function OutreachOpenCheckIns({ timeZone, onChanged, setNotice }: { timeZ
   }, [version]);
   if (!page?.items.length) return null;
   return <section className="ui-card outreach-stack" aria-labelledby="outreach-check-ins-title"><div><h2 id="outreach-check-ins-title">Open check-ins</h2><p>No hours are logged until the member checks out or Staff enter an end time.</p></div>
-    {page.items.map(item => { const waiting = item.serviceDate === page.today; return <article className="outreach-row" key={item.id}><div><strong>{item.memberName}</strong><p>{item.activityTitle}, {waiting ? "today" : item.serviceDate} at {displayTime(item.checkedInAt)}</p></div>
-      <div className="module-actions"><span className="status-pill ui-status" data-tone={waiting ? "success" : "warning"}>{waiting ? "Checked in" : "Didn't check out"}</span><button className="ui-button" type="button" onClick={() => setEditing({ item, discarding: false })}>Enter end time</button><button className="ui-button" type="button" onClick={() => setEditing({ item, discarding: true })}>Discard</button></div></article>; })}
+    {page.items.map(item => { const waiting = item.serviceDate === page.today; return <article className="outreach-check-in-row" key={item.id}><strong>{item.memberName}</strong><span className="status-pill ui-status" data-tone={waiting ? "success" : "warning"}>{waiting ? "Checked in" : "Didn't check out"}</span><p>{item.activityTitle}, {waiting ? "today" : item.serviceDate} at {displayTime(item.checkedInAt)}</p>
+      <div className="module-actions"><button className="ui-button" type="button" onClick={() => setEditing({ item, discarding: false })}>Enter end time</button><button className="ui-button" type="button" onClick={() => setEditing({ item, discarding: true })}>Discard</button></div></article>; })}
     {editing && <CheckInDialog key={editing.item.id} {...editing} timeZone={timeZone} onClose={() => setEditing(undefined)} onDone={async text => { setEditing(undefined); setVersion(current => current + 1); await onChanged(); setNotice({ tone: "success", text }); }} />}
   </section>;
 }
