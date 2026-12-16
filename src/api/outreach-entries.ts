@@ -210,11 +210,12 @@ async function selfLoggedActivity(db: D1Database, kind: Exclude<EntryKind, "acti
   return activity;
 }
 
-async function resolveActivity(db: D1Database, input: Row, serviceDate: string) {
+/** `finishing`: the member checked in while the activity was open on that day, so archiving it or moving its date since does not matter. */
+async function resolveActivity(db: D1Database, input: Row, serviceDate: string, finishing: boolean) {
   const activityId = text(input.activityId);
   const activity = await db.prepare("SELECT * FROM hours_activities WHERE installation_id=? AND id=?").bind(installationId, activityId).first<Row>();
-  if (!activity || Number(activity.archived)) throw new HttpError(409, "Choose an active Outreach activity");
-  if (String(activity.service_date) !== serviceDate) throw new HttpError(400, "Entry date must match the selected dated activity");
+  if (!activity || !finishing && Number(activity.archived)) throw new HttpError(409, "Choose an active Outreach activity");
+  if (!finishing && String(activity.service_date) !== serviceDate) throw new HttpError(400, "Entry date must match the selected dated activity");
   if (input.teamId !== undefined && (input.teamId === null || input.teamId === "" ? null : text(input.teamId)) !== activity.team_id) throw new HttpError(400, "Activity team does not match");
   return activity;
 }
@@ -252,7 +253,7 @@ export async function submitOutreachEntry(db: D1Database, contextValue: Outreach
   // A self-logged entry outside the reporting window needs a reopening that already covers it, checked before its team or
   // activity is created, so a refused submission never adds catalog records.
   if (selfLogged && !inWindow && !await reopenedFor(await existingSelfLoggedActivity(db, kind as Exclude<EntryKind, "activity">, serviceDate, selfLogged))) throw outsideWindow();
-  const activity = selfLogged ? await selfLoggedActivity(db, kind as Exclude<EntryKind, "activity">, selfLogged, serviceDate, now, contextValue.channel === "public" ? contextValue.first : undefined) : await resolveActivity(db, inputValue, serviceDate);
+  const activity = selfLogged ? await selfLoggedActivity(db, kind as Exclude<EntryKind, "activity">, selfLogged, serviceDate, now, contextValue.channel === "public" ? contextValue.first : undefined) : await resolveActivity(db, inputValue, serviceDate, contextValue.channel !== "public" && contextValue.checkIn !== undefined);
   const reopened = await reopenedFor(String(activity.id));
   if (contextValue.channel !== "staff" && !inWindow && !reopened) throw outsideWindow();
   const timing = selfLogged ? "duration" : "clock"; const checkIn = contextValue.channel === "public" ? undefined : contextValue.checkIn;
@@ -270,7 +271,7 @@ export async function submitOutreachEntry(db: D1Database, contextValue: Outreach
       db.prepare(`INSERT INTO hours_entries(installation_id,id,member_id,activity_id,service_date,time_zone,start_local,end_local,start_occurrence,end_occurrence,start_ms,end_ms,start_offset_seconds,end_offset_seconds,duration_minutes,task_notes,timing,status,channel,attribution,actor_user_id,revision,created_at,updated_at)
         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'counted',?,?,?,0,?,? WHERE EXISTS(SELECT 1 FROM hours_entry_settings WHERE installation_id=? AND revision=? AND reporting_days=?)
         AND EXISTS(SELECT 1 FROM organization_settings WHERE installation_id=? AND time_zone=?) AND EXISTS(SELECT 1 FROM members WHERE installation_id=? AND id=? ${channelIdentityGuard})
-        AND EXISTS(SELECT 1 FROM hours_activities a WHERE a.installation_id=? AND a.id=? AND a.revision=? AND a.archived=0)
+        AND EXISTS(SELECT 1 FROM hours_activities a WHERE a.installation_id=? AND a.id=? AND a.revision=?${checkIn ? "" : " AND a.archived=0"})
         ${reopenGuard} ${checkInGuard} AND NOT EXISTS(SELECT 1 FROM hours_submission_keys WHERE installation_id=? AND channel=? AND key_hash=?)`)
         .bind(installationId, id, ...entryValues, contextValue.channel, attribution, actor, nowText, nowText, ...guardValues),
       db.prepare("INSERT INTO audit_log(id,installation_id,actor_user_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,?,?, 'outreach.entry_created','outreach_entry',?,?,? WHERE changes()=1").bind(auditId, installationId, actor, id, JSON.stringify({ channel: contextValue.channel, ...(contextValue.channel === "staff" ? { reason: staffReason } : {}) }), nowText),

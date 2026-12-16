@@ -5,7 +5,7 @@ import type { D1Database, DiscordFormReply, DiscordModuleActionHandler, DiscordR
 import { HttpError } from "@lancerlogin/module-sdk/api";
 import { displayDate, displayTime, parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
 import { outreachReportText, outreachReportUnlinked } from "../shared/outreach-discord-report.ts";
-import { type CheckInEvent, discardCheckIn, eventsOn, finishCheckIn, type OpenCheckIn, openCheckIns, outreachTimeZone, readCheckInSettings, roundedLocalTime, startCheckIn } from "./outreach-check-in.ts";
+import { type CheckInEvent, type CheckOut, discardCheckIn, eventsOn, finishCheckIn, type OpenCheckIn, openCheckIns, outreachTimeZone, readCheckInSettings, roundedLocalTime, startCheckIn } from "./outreach-check-in.ts";
 import { buttonState, cardColors, entryCard, reportButton, shownTitle, unfinishedButton } from "./outreach-discord-cards.ts";
 
 type Reply = string | DiscordReply | DiscordFormReply;
@@ -67,9 +67,9 @@ async function checkIn(db: D1Database, account: string, activityId: string, now:
   return (await openCheckIns(db, account)).some((open) => open.serviceDate === today) ? state : "That event isn't today, so you weren't checked in. Run /outreach-checkin to see today's.";
 }
 
-async function finish(db: D1Database, account: string, open: OpenCheckIn, endLocal: string, notes: string, interactionId: string, timeZone: string, now: number): Promise<Reply> {
+async function finish(db: D1Database, account: string, open: OpenCheckIn, end: CheckOut, notes: string, interactionId: string, timeZone: string, now: number): Promise<Reply> {
   try {
-    const saved = await finishCheckIn(db, { channel: "discord", discordUserId: account }, open, endLocal, notes, `discord:${interactionId}`, timeZone, now);
+    const saved = await finishCheckIn(db, { channel: "discord", discordUserId: account }, open, end, notes, `discord:${interactionId}`, timeZone, now);
     const today = instantToCivil(now, timeZone).date; const unfinished = (await openCheckIns(db, account)).some((item) => item.serviceDate !== today);
     return entryCard({ id: saved.id, title: open.title, serviceDate: open.serviceDate, startLocal: saved.startLocal, endLocal: saved.endLocal, timing: "clock", durationMinutes: saved.durationMinutes }, "Hours logged", { footer: "Times are rounded to the nearest 5 minutes.", unfinished });
   } catch (error) {
@@ -81,11 +81,12 @@ async function finish(db: D1Database, account: string, open: OpenCheckIn, endLoc
 }
 
 async function checkOut(db: D1Database, account: string, find: (open: OpenCheckIn) => boolean, interactionId: string, now: number, missing: string): Promise<Reply> {
-  const timeZone = await outreachTimeZone(db); const open = (await openCheckIns(db, account)).find(find);
+  const timeZone = await outreachTimeZone(db); const today = instantToCivil(now, timeZone).date;
+  const matches = (await openCheckIns(db, account)).filter(find); const open = matches.find((item) => item.serviceDate === today) ?? matches[0];
   if (!open) return missing;
   // After the Event's day, now is not when they left.
-  if (open.serviceDate !== instantToCivil(now, timeZone).date) return forgottenMessage(open, timeZone, false);
-  return finish(db, account, open, roundedLocalTime(now, timeZone), "", interactionId, timeZone, now);
+  if (open.serviceDate !== today) return forgottenMessage(open, timeZone, false);
+  return finish(db, account, open, { atMs: now }, "", interactionId, timeZone, now);
 }
 
 const ownCheckIn = async (db: D1Database, account: string, id: string) => (await openCheckIns(db, account)).find((item) => item.id === id);
@@ -113,7 +114,7 @@ export const outreachCheckInActions: Readonly<Record<string, DiscordModuleAction
     if (!open) return checkInGone;
     const endLocal = parseDiscordTime(action.fields.end ?? "");
     if (!endLocal) return "Write the time with AM or PM, such as 12:00 PM. Nothing was logged; click Enter end time to try again.";
-    return replace(await finish(db, action.discordUserId, open, endLocal, action.fields.notes?.trim() ?? "", action.interactionId, await outreachTimeZone(db), now));
+    return replace(await finish(db, action.discordUserId, open, { local: endLocal }, action.fields.notes?.trim() ?? "", action.interactionId, await outreachTimeZone(db), now));
   },
   "not-there": async (db, action, now) => {
     const open = await ownCheckIn(db, action.discordUserId, action.state);

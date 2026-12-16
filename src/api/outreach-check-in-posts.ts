@@ -3,6 +3,7 @@ import { instantToCivil } from "@lancerlogin/module-sdk";
 import type { CoreModuleServices, D1Database } from "@lancerlogin/module-sdk/api";
 import { type CheckInEvent, outreachTimeZone, readCheckInSettings } from "./outreach-check-in.ts";
 import { buttonState } from "./outreach-discord-cards.ts";
+import { outreachDiscordDenied } from "./outreach-publication-providers.ts";
 import { eventCard } from "./outreach-discord-check-in.ts";
 
 type Discord = CoreModuleServices["discord"];
@@ -43,7 +44,7 @@ export async function processCheckInPosts(db: D1Database, discord: Discord, now 
     if (!/^\d{10,24}$/.test(messageId)) throw new Error("Discord did not return the message");
   } catch (error) {
     const status = discord.providerStatus(error);
-    const problem = status === 403 || status === 404 ? "LancerLogin can't post in that channel. Choose another, or give the bot permission to view it and send messages." : status === 429 ? "Discord is rate limiting posts." : "Discord did not accept the post.";
+    const problem = outreachDiscordDenied(error, status) || status === 404 ? "LancerLogin can't post in that channel. Choose another, or give the bot permission to view it and send messages." : status === 429 ? "Discord is rate limiting posts." : "Discord did not accept the post.";
     await db.prepare("UPDATE hours_check_in_posts SET last_error=?,next_attempt_ms=? WHERE installation_id='primary' AND activity_id=? AND service_date=?").bind(problem, now + Math.max(retryMs, discord.retryAfterMs(error) ?? 0), ...key).run();
     return { posted: 0 };
   }

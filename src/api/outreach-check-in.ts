@@ -1,7 +1,7 @@
 // Discord check-in: who is checked in to today's Event, and turning a check-in into an Outreach entry. Discord messages are
 // built in outreach-discord-check-in.ts and Staff routes in outreach-check-in-routes.ts; both record hours only through
 // finishCheckIn, which uses the same entry rules as every other submission.
-import { instantToCivil } from "@lancerlogin/module-sdk";
+import { type CivilTimeOccurrence, instantToCivil, resolveCivilTime } from "@lancerlogin/module-sdk";
 import type { D1Database } from "@lancerlogin/module-sdk/api";
 import { HttpError } from "@lancerlogin/module-sdk/api";
 import { submitOutreachEntry } from "./outreach-entries.ts";
@@ -62,16 +62,31 @@ export function roundedLocalTime(milliseconds: number, timeZone: string): string
   return rounded.date === instantToCivil(milliseconds, timeZone).date ? rounded.time.slice(0, 5) : "23:55";
 }
 
+/** Which of two identical local times is meant when clocks go back; undefined for a time that happens once. */
+function occurrenceOf(date: string, time: string, timeZone: string, choose: (epochs: readonly number[]) => number): { at: number | undefined; occurrence: CivilTimeOccurrence | undefined } {
+  const epochs = resolveCivilTime({ date, time, timeZone }).map((candidate) => candidate.epochMilliseconds);
+  if (epochs.length < 2) return { at: epochs[0], occurrence: undefined };
+  const index = choose(epochs); return { at: epochs[index], occurrence: index === 0 ? "earlier" : "later" };
+}
+const nearest = (milliseconds: number) => (epochs: readonly number[]) => Math.abs(epochs[0]! - milliseconds) <= Math.abs(epochs.at(-1)! - milliseconds) ? 0 : epochs.length - 1;
+
+/** When the member left: a click's instant, or a time someone entered, with the occurrence when they chose one. */
+export type CheckOut = { atMs: number } | { local: string; occurrence?: CivilTimeOccurrence };
 type Finisher = { channel: "discord"; discordUserId: string } | { channel: "staff"; actor: string };
 /**
  * Record the hours of a check-in and remove it, in one transaction. Every rule for Outreach entries applies: no overlap, no
  * future time, and for a member the reporting window. When one refuses, the check-in stays open.
  */
-export async function finishCheckIn(db: D1Database, by: Finisher, checkIn: OpenCheckIn, endLocal: string, notes: string, idempotencyKey: string, timeZone: string, now: number) {
+export async function finishCheckIn(db: D1Database, by: Finisher, checkIn: OpenCheckIn, end: CheckOut, notes: string, idempotencyKey: string, timeZone: string, now: number) {
   const startLocal = roundedLocalTime(checkIn.checkedInMs, timeZone);
-  if (endLocal <= startLocal) throw new HttpError(400, "The end time must be at least 5 minutes after the check-in.");
+  const endLocal = "atMs" in end ? roundedLocalTime(end.atMs, timeZone) : end.local;
+  const start = occurrenceOf(checkIn.serviceDate, startLocal, timeZone, nearest(checkIn.checkedInMs));
+  const finish = occurrenceOf(checkIn.serviceDate, endLocal, timeZone, "atMs" in end ? nearest(end.atMs) : (epochs) => end.occurrence ? end.occurrence === "earlier" ? 0 : epochs.length - 1 : Math.max(0, epochs.findIndex((epoch) => epoch > (start.at ?? 0))));
+  // A time the clocks skip has no instant; the entry rules explain that one.
+  if (start.at !== undefined && finish.at !== undefined && finish.at <= start.at) throw new HttpError(400, "The end time must be at least 5 minutes after the check-in.");
   const saved = await submitOutreachEntry(db, { ...by, checkIn: { id: checkIn.id, memberId: checkIn.memberId } }, {
     activityId: checkIn.activityId, serviceDate: checkIn.serviceDate, startLocal, endLocal, taskNotes: notes, idempotencyKey, expectedTimeZone: timeZone,
+    ...(start.occurrence ? { startOccurrence: start.occurrence } : {}), ...(finish.occurrence ? { endOccurrence: finish.occurrence } : {}),
     ...(by.channel === "staff" ? { memberId: checkIn.memberId, staffReason: "End time entered by Staff for a Discord check-in" } : {}),
   }, now);
   return { ...(saved.body as { id: string; durationMinutes: number }), startLocal, endLocal };

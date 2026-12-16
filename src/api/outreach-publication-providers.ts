@@ -23,6 +23,11 @@ export const outreachDiscordEventLimitMessage = "Discord's limit of 100 schedule
 
 export const outreachDiscordRateLimitMessage = "Discord is rate limiting publishing. LancerLogin will try again automatically.";
 
+/** Whether Discord refused for a missing permission. Core reports it as a 502 that names the permission, with no provider status. */
+export function outreachDiscordDenied(error: unknown, providerStatus: number | undefined): boolean {
+  return providerStatus === 403 || providerStatus === undefined && fields(error).status === 502 && /^Discord denied/.test(errorMessage(error));
+}
+
 /**
  * Classify a Discord failure as Core classifies meeting calendar failures. From module SDK 1.3.0 Core's client reports a
  * rate limit as `providerStatus` 429 and its wait through `retryAfterMs`; older Cores raise their own rate limit error,
@@ -33,7 +38,7 @@ export const outreachDiscordRateLimitMessage = "Discord is rate limiting publish
 export function outreachDiscordDeliveryError(error: unknown, providerStatus: number | undefined, retryAfterMs?: number): OutreachPublicationDeliveryError {
   const value = fields(error); const message = errorMessage(error);
   if (providerStatus === 429 || /rate limiting/i.test(message)) return new OutreachPublicationDeliveryError(outreachDiscordRateLimitMessage, { retry: true, stopsBatch: true, rateLimited: true, retryAfterMs: retryAfterMs ?? (typeof value.retryAfterMs === "number" ? value.retryAfterMs : 60_000) });
-  if (providerStatus === 403 || providerStatus === undefined && value.status === 502 && /^Discord denied/.test(message)) return new OutreachPublicationDeliveryError(message, { retry: false, stopsBatch: true });
+  if (outreachDiscordDenied(error, providerStatus)) return new OutreachPublicationDeliveryError(message, { retry: false, stopsBatch: true });
   if (value.discordCode === discordScheduledEventLimit || /maximum number of (guild )?scheduled events/i.test(message)) return new OutreachPublicationDeliveryError(outreachDiscordEventLimitMessage, { retry: false });
   if (providerStatus !== undefined && providerStatus >= 400 && providerStatus < 500) return new OutreachPublicationDeliveryError(message, { retry: false });
   if (typeof value.status === "number" && value.status >= 400 && value.status < 500) return new OutreachPublicationDeliveryError(message, { retry: false });

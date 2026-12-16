@@ -145,7 +145,7 @@ export const outreachBackupAdapter: ModuleBackupAdapter = {
     throw new HttpError(400, `Backup data for Outreach Participation uses module backup version ${fromVersion}, which this plugin cannot upgrade`);
   },
   validate,
-  /** Provider work never resumes from a backup: pending and leased publication operations wait for an explicit retry. */
-  neutralize: (tables) => ({ ...tables, hours_publication_operations: (tables.hours_publication_operations ?? []).map((row) => pending(row) ? { ...row, status: "failed", next_attempt_at: null, last_error: "Restore requires explicit publication retry", lease_token: null, lease_expires_at: null } : row) }),
+  /** Provider work never resumes from a backup: the event-day channel post is off until an Admin turns it on again, and pending and leased publication operations wait for an explicit retry. */
+  neutralize: (tables) => ({ ...tables, hours_check_in_settings: (tables.hours_check_in_settings ?? []).map((row) => ({ ...row, post_events: 0 })), hours_publication_operations: (tables.hours_publication_operations ?? []).map((row) => pending(row) ? { ...row, status: "failed", next_attempt_at: null, last_error: "Restore requires explicit publication retry", lease_token: null, lease_expires_at: null } : row) }),
   pausedOperations: (tables) => (tables.hours_publication_operations ?? []).filter(pending).length,
 };

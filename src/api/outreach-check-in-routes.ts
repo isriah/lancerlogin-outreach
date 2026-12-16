@@ -4,6 +4,7 @@ import type { CoreModuleServices, D1Database } from "@lancerlogin/module-sdk/api
 import { HttpError } from "@lancerlogin/module-sdk/api";
 import { checkInById, discardCheckIn, finishCheckIn, outreachTimeZone, readCheckInSettings, roundedLocalTime } from "./outreach-check-in.ts";
 import { checkInPostProblem } from "./outreach-check-in-posts.ts";
+import { outreachDiscordDenied } from "./outreach-publication-providers.ts";
 
 type Discord = CoreModuleServices["discord"];
 type RouteResult = { status: number; body: unknown };
@@ -40,7 +41,7 @@ export async function checkInSettingsRoute(db: D1Database, discord: Discord, act
   if (channelId && channelId !== current.channelId) {
     if (!await discord.ready()) throw notConnected();
     const client = await discord.client();
-    const channel = await client.request<RawChannel>(`/channels/${encodeURIComponent(channelId)}`, { method: "GET" }).then((result) => result.body, (error: unknown) => { if ([403, 404].includes(discord.providerStatus(error) ?? 0)) return undefined; throw error; });
+    const channel = await client.request<RawChannel>(`/channels/${encodeURIComponent(channelId)}`, { method: "GET" }).then((result) => result.body, (error: unknown) => { const status = discord.providerStatus(error); if (status === 404 || outreachDiscordDenied(error, status)) return undefined; throw error; });
     if (!channel || !usable(channel) || String(channel.guild_id) !== client.guildId) throw new HttpError(409, "LancerLogin can't see that channel. Choose another, or give the bot permission to view it.");
     channelName = String(channel.name).slice(0, 100);
   }
@@ -77,7 +78,7 @@ export async function checkInStaffRoute(db: D1Database, actor: string, request: 
     if (!await discardCheckIn(db, { channel: "staff", actor }, checkIn, now)) throw gone();
     return { status: 200, body: { discarded: checkIn.id } };
   }
-  if (!object(input) || Object.keys(input).some((key) => key !== "endLocal") || typeof input.endLocal !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.endLocal)) throw new HttpError(400, "Choose an end time");
-  const saved = await finishCheckIn(db, { channel: "staff", actor }, checkIn, input.endLocal, "", `check-in:${crypto.randomUUID()}`, timeZone, now);
+  if (!object(input) || Object.keys(input).some((key) => !["endLocal", "endOccurrence"].includes(key)) || input.endOccurrence !== undefined && input.endOccurrence !== "earlier" && input.endOccurrence !== "later" || typeof input.endLocal !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.endLocal)) throw new HttpError(400, "Choose an end time");
+  const saved = await finishCheckIn(db, { channel: "staff", actor }, checkIn, { local: input.endLocal, ...(input.endOccurrence ? { occurrence: input.endOccurrence as "earlier" | "later" } : {}) }, "", `check-in:${crypto.randomUUID()}`, timeZone, now);
   return { status: 201, body: { entryId: saved.id, durationMinutes: saved.durationMinutes } };
 }

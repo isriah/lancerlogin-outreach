@@ -32,7 +32,7 @@ export function OutreachCheckInSettings() {
   }, [choosing, channels]);
   async function save(event: React.FormEvent) {
     event.preventDefault(); if (!saved) return; setBusy(true); setNotice(undefined);
-    try { show(await api<Settings>(path, { method: "PUT", body: JSON.stringify({ enabled, postEvents: enabled && postEvents, channelId: channelId || null, revision: saved.revision }) })); setNotice({ tone: "success", text: "Discord check-in saved." }); }
+    try { show(await api<Settings>(path, { method: "PUT", body: JSON.stringify({ enabled, postEvents: enabled && postEvents, channelId: channelId || null, revision: saved.revision }) })); setNotice({ tone: "success", text: unchanged ? "Today's post will be tried again within 5 minutes." : "Discord check-in saved." }); }
     catch (error) { setNotice({ tone: "error", text: (error as Error).message }); } finally { setBusy(false); }
   }
   const listed = channels ?? []; const unlisted = channelId && !listed.some(channel => channel.id === channelId);
@@ -43,7 +43,7 @@ export function OutreachCheckInSettings() {
       <label className="checkbox-field"><input type="checkbox" checked={enabled} disabled={busy || !saved || !saved.discordReady && !saved.enabled} onChange={event => setEnabled(event.target.checked)} /><span>Let members check in and out in Discord</span></label>
       {enabled && <label className="checkbox-field"><input type="checkbox" checked={postEvents} disabled={busy || !saved} onChange={event => setPostEvents(event.target.checked)} /><span>Post each event in a channel on its day</span></label>}
       {enabled && postEvents && <label>Channel<select className="ui-native-select" required value={channelId} disabled={busy || choosing && !channels} onChange={event => setChannelId(event.target.value)}><option value="">{choosing && !channels ? "Loading channels..." : "Choose a channel"}</option>{unlisted && <option value={channelId}># {saved?.channelName ?? channelId}</option>}{listed.map(channel => <option key={channel.id} value={channel.id}># {channel.name}</option>)}</select><span className="field-help">Posts go out at 8:00 AM, or an hour before an event that starts before 9:00 AM.</span></label>}
-      <div className="module-actions"><button className="ui-button ui-button--primary" type="submit" disabled={busy || !saved || unchanged}>Save Discord check-in</button></div>
+      <div className="module-actions"><button className="ui-button ui-button--primary" type="submit" disabled={busy || !saved || unchanged && !saved.problem}>{unchanged && saved?.problem ? "Try today's post again" : "Save Discord check-in"}</button></div>
     </form>
     {saved?.problem && <p className="ui-status" data-tone="error" role="alert">Today's post wasn't sent. {saved.problem}</p>}
     {notice && <p className="ui-status" data-tone={notice.tone} role={notice.tone === "error" ? "alert" : "status"}>{notice.text}</p>}
@@ -75,7 +75,7 @@ function CheckInDialog({ item, discarding, timeZone, onClose, onDone }: { item: 
   async function save(event: React.FormEvent) {
     event.preventDefault(); setSaving(true); setError(""); const target = `/admin/hours/check-ins/${encodeURIComponent(item.id)}`;
     try {
-      if (discarding) await api(target, { method: "DELETE" }); else await api(`${target}/finish`, { method: "POST", body: JSON.stringify({ endLocal }) });
+      if (discarding) await api(target, { method: "DELETE" }); else await api(`${target}/finish`, { method: "POST", body: JSON.stringify({ endLocal, ...(occurrence ? { endOccurrence: occurrence } : {}) }) });
     } catch (caught) { setError((caught as Error).message); setSaving(false); return; }
     await onDone(discarding ? "Check-in discarded. No hours were logged." : "Hours logged from the check-in.");
   }
@@ -84,7 +84,7 @@ function CheckInDialog({ item, discarding, timeZone, onClose, onDone }: { item: 
     <form className="ui-form outreach-stack" onSubmit={event => void save(event)}>
       {discarding ? <p>This removes the check-in without logging any hours.</p> : <><p>Checked in at {displayTime(item.checkedInAt)}. Hours count from {displayTime(item.startLocal)}.</p><OutreachClock label="End time" date={item.serviceDate} time={endLocal} zone={timeZone} {...(occurrence ? { occurrence } : {})} onTime={setEndLocal} onOccurrence={setOccurrence} disabled={saving} /></>}
       {error && <p className="ui-status" data-tone="error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button className="ui-button" type="button" disabled={saving} onClick={close}>Cancel</button><button className={`ui-button ${discarding ? "ui-button--danger" : "ui-button--primary"}`} type="submit" disabled={saving || !discarding && endLocal <= item.startLocal}>{discarding ? "Discard check-in" : "Log hours"}</button></div>
+      <div className="dialog-actions"><button className="ui-button" type="button" disabled={saving} onClick={close}>Cancel</button><button className={`ui-button ${discarding ? "ui-button--danger" : "ui-button--primary"}`} type="submit" disabled={saving || !discarding && endLocal === item.startLocal && !occurrence}>{discarding ? "Discard check-in" : "Log hours"}</button></div>
     </form>
   </section></div>;
 }

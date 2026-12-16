@@ -119,6 +119,28 @@ test("times round to the nearest five minutes and stay on the event's day", () =
   for (const [time, rounded] of [["09:02", "09:00"], ["09:03", "09:05"], ["00:01", "00:00"], ["23:59", "23:55"]]) assert.equal(roundedLocalTime(at(time), "America/New_York"), rounded, time);
 });
 
+test("archiving or moving an event does not strand its check-ins", async () => {
+  const db = database(); event(db, "moved"); event(db, "ended"); await act(db, "check-in", at("09:00"), { state: "moved" }); await act(db, "check-in", at("09:00"), { state: "ended", account: accountB });
+  const [moved, ended] = ["member-a", "member-b"].map((member) => open(db).find((row) => row.member === member));
+  db.raw.exec("UPDATE hours_activities SET service_date='2026-12-16',revision=revision+1 WHERE id='moved'; UPDATE hours_activities SET archived=1,revision=revision+1 WHERE id='ended'");
+  assert.equal((await act(db, "event-check-in", at("09:00", "2026-12-16"), { state: "moved" })).card.title, "Checked in at 9:00 AM");
+  assert.equal((await act(db, "event-check-out", at("10:00", "2026-12-16"), { state: "moved" })).card.fields[0].value, "Dec 16, 2026", "the post's button finishes today's, not the older one");
+  assert.equal((await act(db, "finish-check-in", at("11:00", "2026-12-16"), { state: moved.id, fields: { end: "11 AM" } })).card.fields[0].value, "Dec 15, 2026");
+  assert.equal((await staff(db, "POST", `/${ended.id}/finish`, { endLocal: "10:00" }, at("11:00", "2026-12-16"))).status, 201);
+  assert.deepEqual(open(db), []); assert.equal(entries(db).length, 3);
+  const { submitOutreachEntry } = await import("../src/api/outreach-entries.ts");
+  await assert.rejects(submitOutreachEntry(db, { channel: "discord", discordUserId: accountB }, { activityId: "ended", serviceDate: today, startLocal: "13:00", endLocal: "14:00", taskNotes: "", idempotencyKey: "synthetic-archived-entry", expectedTimeZone: "America/New_York" }, at("15:00")), { status: 409 }, "an ordinary entry still needs an active activity");
+});
+
+test("the hour that repeats when clocks go back can be finished", async () => {
+  const day = "2026-11-01"; const first = (time) => Date.parse(`${day}T${time}:00.000-04:00`); const second = (time) => Date.parse(`${day}T${time}:00.000-05:00`);
+  const db = database(); event(db, "night", { date: day, start: "00:00", end: "03:00" }); const stay = async (from, to) => { await act(db, "check-in", from, { state: "night" }); const result = await act(db, "check-out", to, { state: open(db)[0].id }); return result.card.title; };
+  assert.equal(await stay(first("01:40"), second("01:20")), "Hours logged"); assert.equal(entries(db).at(-1).minutes, 40);
+  assert.equal(await stay(second("01:30"), second("02:30")), "Hours logged"); assert.equal(entries(db).at(-1).minutes, 60);
+  const late = database(); event(late, "night", { date: day, start: "00:00", end: "03:00" }); await act(late, "check-in", first("00:30"), { state: "night" });
+  assert.equal((await staff(late, "POST", `/${open(late)[0].id}/finish`, { endLocal: "01:30", endOccurrence: "later" }, second("04:00"))).body.durationMinutes, 120);
+});
+
 const staff = (db, method, path, body, now = at("12:00")) => checkInStaffRoute(db, "admin", new Request(`https://api.example.test/admin/hours/check-ins${path}`, { method }), body, now);
 test("Staff see open check-ins, enter an end time at any age or discard", async () => {
   const db = database(); event(db, "old", { date: "2026-01-10" }); event(db, "today"); db.raw.exec("UPDATE hours_entry_settings SET reporting_days=30");
@@ -133,8 +155,8 @@ test("Staff see open check-ins, enter an end time at any age or discard", async 
 });
 
 function discord({ ready = true, failure, channels = [{ id: channel, name: "test-outreach", type: 0, guild_id: "g" }, { id: "700000000000000002", name: "voice", type: 2, guild_id: "g" }] } = {}) {
-  const sent = []; const refuse = (status) => Object.assign(new Error("secret detail"), { status });
-  return { sent, ready: async () => ready, providerStatus: (error) => error.status, retryAfterMs: (error) => error.retryAfterMs, message: (message) => ({ message, allowed_mentions: { parse: [] } }),
+  const sent = []; const refuse = (status) => status === 403 ? Object.assign(new Error("Discord denied this request. secret detail"), { status: 502 }) : Object.assign(new Error("secret detail"), { discord: status });
+  return { sent, ready: async () => ready, providerStatus: (error) => error.discord, retryAfterMs: (error) => error.retryAfterMs, message: (message) => ({ message, allowed_mentions: { parse: [] } }),
     client: async () => ({ guildId: "g", async request(path, init) {
       if (init.method === "POST") { sent.push({ path, body: JSON.parse(init.body) }); const status = typeof failure === "function" ? failure(sent.length) : failure; if (status) throw refuse(status); return { body: { id: "800000000000000001" } }; }
       if (path.endsWith("/channels")) return { body: channels }; const found = channels.find((item) => path === `/channels/${item.id}`); if (!found) throw refuse(404); return { body: found };
@@ -166,6 +188,8 @@ test("check-in is off until an Admin turns it on with a channel the bot can see"
   assert.deepEqual((await call("GET")).body, { enabled: false, postEvents: false, channelId: null, channelName: null, revision: 0, discordReady: true, problem: null });
   assert.deepEqual((await call("GET", undefined, discord(), "/channels")).body.channels, [{ id: channel, name: "test-outreach" }], "voice channels cannot hold the post");
   const on = { enabled: true, postEvents: false, channelId: null, revision: 0 };
+  const denied = discord(); const client = await denied.client(); denied.client = async () => ({ ...client, request: async () => { throw Object.assign(new Error("Discord denied this request"), { status: 502 }); } });
+  await assert.rejects(call("PUT", { ...on, channelId: channel }, denied), { status: 409, message: /can't see that channel/ });
   for (const [body, status] of [[{ ...on, postEvents: true }, 400], [{ ...on, enabled: 1 }, 400], [{ ...on, channelId: "general" }, 400], [{ ...on, extra: 1 }, 400], [{ ...on, channelId: "700000000000000009" }, 409], [{ ...on, channelId: "700000000000000002" }, 409]]) await assert.rejects(call("PUT", body), { status }, JSON.stringify(body));
   await assert.rejects(call("PUT", on, discord({ ready: false })), { status: 409, message: /not set up/ });
   assert.deepEqual((await call("PUT", { ...on, postEvents: true, channelId: channel })).body, { enabled: true, postEvents: true, channelId: channel, channelName: "test-outreach", revision: 1, discordReady: true, problem: null });
@@ -181,6 +205,7 @@ test("backups carry check-ins and the setting, and older ones leave check-in off
   const { hours_check_in_settings: _settings, hours_check_ins: _open, ...version5 } = structuredClone(exported);
   const upgraded = outreachBackupAdapter.normalize(version5, 5, { backupSchemaVersion: 44, coreSection: false, exportedAt: "2026-12-15T00:00:00.000Z" });
   assert.deepEqual([upgraded.hours_check_in_settings, upgraded.hours_check_ins, upgraded.hours_activities], [[], [], exported.hours_activities]);
+  const restored = outreachBackupAdapter.neutralize(exported); assert.deepEqual([restored.hours_check_in_settings[0].enabled, restored.hours_check_in_settings[0].post_events, restored.hours_check_ins.length], [1, 0, 1], "a restore never posts to a channel by itself");
   const bad = (table, change) => assert.throws(() => outreachBackupAdapter.validate({ ...exported, [table]: [{ ...exported[table][0], ...change }] }), { status: 400 });
   bad("hours_check_in_settings", { enabled: 2 }); bad("hours_check_in_settings", { channel_id: null }); bad("hours_check_in_settings", { channel_id: "../x" }); bad("hours_check_ins", { checked_in_ms: 0 }); bad("hours_check_ins", { service_date: "today" });
 });
