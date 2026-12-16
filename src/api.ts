@@ -4,7 +4,7 @@ import { defineApiModule, HttpError, type D1Database } from "@lancerlogin/module
 import { runOutreachActivityImport } from "./api/outreach-activity-import.ts";
 import { outreachBackupAdapter } from "./api/outreach-backup.ts";
 import { outreachCatalogRoute, outreachSetupRoute } from "./api/outreach-catalogs.ts";
-import { outreachDiscordAutocomplete, outreachDiscordHandlers } from "./api/outreach-discord.ts";
+import { outreachDiscordActions, outreachDiscordAutocomplete, outreachDiscordHandlers } from "./api/outreach-discord.ts";
 import { outreachEntryRoute } from "./api/outreach-entries.ts";
 import { outreachCleanupBlocker, outreachCleanupSteps } from "./api/outreach-lifecycle.ts";
 import { outreachSetupPredicates, outreachSetupStepValid } from "./api/outreach-module-setup.ts";
@@ -97,6 +97,7 @@ const api = defineApiModule({
   reportFilters: { "outreach-labels": { options: outreachLabelFilterOptions } },
   discord: outreachDiscordHandlers,
   discordAutocomplete: outreachDiscordAutocomplete,
+  discordActions: outreachDiscordActions,
   interfaces: {
     "hour-tracking.team-support": {
       "find-teams": ({ db }, input) => findSupportedTeams(db, input),

@@ -6,14 +6,15 @@ import "./helpers/sdk.mjs";
 import { outreachDatabase } from "./helpers/d1.mjs";
 
 const { outreachDiscordHandlers } = await import("../src/api/outreach-discord.ts");
-const { outreachDiscordReport, outreachReportLengthGuard, outreachReportUnlinked } = await import("../src/shared/outreach-discord-report.ts");
+const { outreachDiscordReport, outreachReportUnlinked } = await import("../src/shared/outreach-discord-report.ts");
 const manifest = (await import("../src/manifest.ts")).default;
 
 const discordUser = "100000000000000001";
 const now = Date.parse("2026-11-20T17:00:00.000Z");
-const hint = "Use /outreach-submit to record participation or /outreach-correction to ask Staff to review an entry.";
 const interaction = (overrides = {}) => ({ id: "200000000000000001", type: 2, data: { name: "outreach-report" }, member: { user: { id: discordUser } }, ...overrides });
 const report = (db, value = interaction()) => outreachDiscordHandlers["outreach-report"](db, value, now);
+const card = async (db) => (await report(db)).card;
+const recentLines = (value) => value.fields.find((field) => field.name === "Recent")?.value.split("\n") ?? [];
 
 function linkedDatabase() {
   const db = outreachDatabase();
@@ -75,15 +76,16 @@ test("options and malformed Discord identities are refused as other Outreach com
   const db = linkedDatabase();
   await assert.rejects(report(db, interaction({ data: { name: "outreach-report", options: [{ name: "member", value: "TEST-B" }] } })), { status: 400, message: "This Outreach command is malformed. Try it again." });
   await assert.rejects(report(db, interaction({ member: { user: { id: "not-a-snowflake" } } })), { status: 400, message: "Use this command from a linked Discord account." });
-  assert.match(await report(db, interaction({ member: undefined, user: { id: discordUser } })), /^\*\*Your Outreach participation\*\*/);
+  assert.equal((await report(db, interaction({ member: undefined, user: { id: discordUser } }))).card.title, "Your outreach hours");
 });
 
 test("no counted participation, with and without a reporting start date", async () => {
   const db = linkedDatabase();
-  assert.equal(await report(db), `**Your Outreach participation**\nNo counted Outreach participation yet.\n\n${hint}`);
+  const empty = { title: "Your outreach hours", fields: [], color: "#5865f2" };
+  assert.deepEqual(await report(db), { card: { ...empty, description: "No counted Outreach participation yet." }, rows: [{ buttons: [{ action: "log-hours", label: "Log hours", style: "primary" }] }] }, "nothing to correct, so no list");
   correction(db, "open");
   setStartDate(db, "2026-09-01");
-  assert.equal(await report(db), `**Your Outreach participation**\nNo counted Outreach participation since 2026-09-01.\n\nOpen correction requests: 1. Totals change only after Staff review.\n${hint}`);
+  assert.deepEqual(await card(db), { ...empty, description: "No counted Outreach participation since Sep 1, 2026.", footer: "1 correction waiting for Staff review" });
 });
 
 test("voided entries, other members' entries and task notes never appear", async () => {
@@ -92,9 +94,9 @@ test("voided entries, other members' entries and task notes never appear", async
   const kept = entry(db, { activityId: event, serviceDate: "2026-11-10", minutes: 90, notes: "Synthetic private note" });
   const voided = entry(db, { activityId: event, serviceDate: "2026-11-10", minutes: 60, status: "void" });
   entry(db, { member: "member-b", activityId: event, serviceDate: "2026-11-10", minutes: 30 });
-  const content = await report(db);
+  const content = JSON.stringify(await report(db));
   assert.match(content, /All time: \*\*1\.50 hours\*\* across \*\*1 activity\*\* \(1 entry\)\./);
-  assert.match(content, new RegExp(`receipt \`${kept}\``));
+  assert.match(content, new RegExp(`"value":"${kept}"`), "the entry can be picked to correct");
   assert.doesNotMatch(content, new RegExp(voided));
   assert.doesNotMatch(content, /Synthetic private note/);
 });
@@ -111,10 +113,8 @@ test("totals split at the reporting start date, inclusive, with distinct activit
   entry(db, { activityId: onStart, serviceDate: "2026-09-01", minutes: 8 });
   entry(db, { activityId: team, serviceDate: "2026-10-05", minutes: 10 });
   entry(db, { activityId: task, serviceDate: "2026-10-06", minutes: 60, timing: "duration" });
-  const content = await report(db);
-  assert.equal(content.split("\n\n")[0], [
-    "**Your Outreach participation**",
-    "Since 2026-09-01 (Outreach reporting start date): **1.42 hours** across **3 activities** (4 entries).",
+  assert.equal((await card(db)).description, [
+    "Since Sep 1, 2026: **1.42 hours** across **3 activities** (4 entries).",
     "• Event: 0.25 hours (1 activity)",
     "• Team Support: 0.17 hours (1 activity)",
     "• Other Service: 1.00 hours (1 activity)",
@@ -127,8 +127,8 @@ test("totals split at the reporting start date, inclusive, with distinct activit
   entry(rounding, { activityId: one, serviceDate: "2026-11-01", minutes: 7 });
   entry(rounding, { activityId: one, serviceDate: "2026-11-01", minutes: 8 });
   entry(rounding, { activityId: two, serviceDate: "2026-11-02", minutes: 10 });
-  const rounded = await report(rounding);
-  assert.match(rounded, /All time: \*\*0\.42 hours\*\* across \*\*2 activities\*\* \(3 entries\)\.\n• Event: 0\.42 hours \(2 activities\)\n\n/);
+  const rounded = (await card(rounding)).description;
+  assert.match(rounded, /All time: \*\*0\.42 hours\*\* across \*\*2 activities\*\* \(3 entries\)\.\n• Event: 0\.42 hours \(2 activities\)$/);
   assert.doesNotMatch(rounded, /Team Support:|Other Service:/, "types without activities are left out");
 });
 
@@ -136,8 +136,7 @@ test("a start date with participation only before it says so, then gives the all
   const db = linkedDatabase();
   setStartDate(db, "2026-09-01");
   entry(db, { activityId: activity(db, "old", "event", "2026-08-01", "Test Old Event"), serviceDate: "2026-08-01", minutes: 30 });
-  const content = await report(db);
-  assert.match(content, /^\*\*Your Outreach participation\*\*\nNo counted Outreach participation since 2026-09-01\.\nAll time: 0\.50 hours across 1 activity\.\n\n\*\*Recent participation\*\*\n/);
+  assert.equal((await card(db)).description, "No counted Outreach participation since Sep 1, 2026.\nAll time: 0.50 hours across 1 activity.");
 });
 
 test("recent participation lists the 5 latest counted entries, newest first, duration-only entries included", async () => {
@@ -147,16 +146,17 @@ test("recent participation lists the 5 latest counted entries, newest first, dur
     const date = `2026-11-0${day}`;
     ids.push(entry(db, { activityId: activity(db, `recent-${day}`, day === 7 ? "task" : "event", date, `Test Night ${day}`), serviceDate: date, minutes: 30 * day, timing: day === 7 ? "duration" : "clock" }));
   }
-  const recent = (await report(db)).split("**Recent participation**\n")[1].split("\n").filter((line) => line.startsWith("• "));
-  assert.deepEqual(recent, [7, 6, 5, 4, 3].map((day) => `• 2026-11-0${day} - Test Night ${day} - ${(30 * day / 60).toFixed(2)} hours (receipt \`${ids[day - 1]}\`)`));
+  const reply = await report(db);
+  assert.deepEqual(recentLines(reply.card), [7, 6, 5, 4, 3].map((day) => `Test Night ${day} · Nov ${day} · ${(30 * day / 60).toFixed(2)} hours`));
+  assert.deepEqual(reply.rows[0].dropdown, { action: "correct-entry", placeholder: "Correct a recent entry", choices: [7, 6, 5, 4, 3].map((day) => ({ label: `Test Night ${day} · Nov ${day}`, value: ids[day - 1] })) });
 });
 
 test("only open correction requests are counted", async () => {
   const db = linkedDatabase();
   correction(db, "resolved");
-  assert.doesNotMatch(await report(db), /Open correction requests/);
+  assert.equal((await card(db)).footer, undefined);
   correction(db, "open"); correction(db, "open"); correction(db, "open", "member-b");
-  assert.match(await report(db), /\nOpen correction requests: 2\. Totals change only after Staff review\.\n/);
+  assert.equal((await card(db)).footer, "2 corrections waiting for Staff review");
 });
 
 test("titles lose Discord markdown and the reply stays within Discord's limit", async () => {
@@ -164,20 +164,17 @@ test("titles lose Discord markdown and the reply stays within Discord's limit", 
   setStartDate(db, "2026-01-01");
   for (let day = 1; day <= 6; day++) {
     const date = `2026-10-1${day}`;
-    entry(db, { activityId: activity(db, `long-${day}`, "event", date, `**Bold** _${day}_ @everyone ${"x".repeat(150)}`.slice(0, 150)), serviceDate: date, minutes: 45 });
+    entry(db, { activityId: activity(db, `long-${day}`, "event", date, `**Bold** _${day}_ [x](https://example.test) @everyone ${"x".repeat(150)}`.slice(0, 150)), serviceDate: date, minutes: 45 });
   }
   correction(db, "open");
-  const content = await report(db);
-  assert.ok(content.length <= 2000, `${content.length} characters`);
-  assert.doesNotMatch(content.split("**Recent participation**")[1], /\*\*|_|@/);
-  assert.equal((content.match(/^• 2026-10-1/gm) ?? []).length, 5);
+  const lines = recentLines(await card(db));
+  assert.equal(lines.length, 5);
+  assert.doesNotMatch(lines.join("\n"), /[*_@[\]]/, "no formatting, mentions or links");
 
-  // The formatter itself stops adding entries at the guard, keeping the footer.
-  const many = Array.from({ length: 20 }, (_, index) => ({ id: `${crypto.randomUUID()}-${index}`, serviceDate: "2026-10-01", title: "y".repeat(150), mode: "event", durationMinutes: 60 }));
-  const capped = outreachDiscordReport({ startsOn: null, totals: [{ mode: "event", entries: 20, activities: 1, minutes: 1200, periodEntries: 0, periodActivities: 0, periodMinutes: 0 }], recent: many, openCorrections: 3 });
-  assert.ok(capped.length <= 2000, `${capped.length} characters`);
-  assert.match(capped, /\nMore entries omitted to fit Discord\.\nOpen correction requests: 3\. Totals change only after Staff review\.\nUse \/outreach-submit/);
-  assert.ok(capped.split("\nMore entries omitted")[0].length + "\nOpen correction requests: 3. Totals change only after Staff review.\n".length + hint.length <= outreachReportLengthGuard);
+  // A card field holds 1,024 characters; the widest five entries, a year apart, still fit.
+  const widest = Array.from({ length: 8 }, (_, index) => ({ id: String(index), serviceDate: `${2026 - index}-10-10`, title: "y".repeat(400), mode: "event", durationMinutes: 600_000 }));
+  const value = outreachDiscordReport({ startsOn: null, totals: [], recent: widest, openCorrections: 0 }).fields[0].value;
+  assert.equal(value.split("\n").length, 5); assert.ok(value.length <= 1024, `${value.length} characters`);
 });
 
 /**
@@ -213,6 +210,6 @@ test("the handler issues its four reads together, as one D1 batch", async () => 
   const content = await report(scoped);
   assert.equal(scoped.batches.length, 1);
   assert.equal(scoped.batches[0].length, 4);
-  assert.match(content, /Since 2026-09-01 \(Outreach reporting start date\): \*\*1\.00 hours\*\* across \*\*1 activity\*\* \(1 entry\)\./);
-  assert.match(content, /Open correction requests: 1\./);
+  assert.match(content.card.description, /Since Sep 1, 2026: \*\*1\.00 hours\*\* across \*\*1 activity\*\* \(1 entry\)\./);
+  assert.equal(content.card.footer, "1 correction waiting for Staff review");
 });

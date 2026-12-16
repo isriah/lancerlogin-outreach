@@ -1,10 +1,11 @@
 import { addCalendarDays, instantToCivil } from "@lancerlogin/module-sdk";
 import type { D1Database } from "@lancerlogin/module-sdk/api";
 import { HttpError } from "@lancerlogin/module-sdk/api";
-import type { DiscordModuleAutocompleteHandler, DiscordModuleInteraction, DiscordModuleInteractionHandler } from "@lancerlogin/module-sdk/api";
+import type { DiscordFormReply, DiscordModuleActionHandler, DiscordModuleAutocompleteHandler, DiscordModuleInteraction, DiscordModuleInteractionHandler, DiscordReply } from "@lancerlogin/module-sdk/api";
 import { submitOutreachEntry } from "./outreach-entries.ts";
 import { requestOutreachCorrection } from "./outreach-review.ts";
-import { outreachDiscordReport, outreachReportText, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
+import { displayDate, displayTime, parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
+import { outreachDiscordReport, outreachReportHours, outreachReportText, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
 
 type Activity = { id: string; title: string; serviceDate: string };
 
@@ -31,8 +32,6 @@ function linkedIdentity(interaction: DiscordModuleInteraction) {
   return { discordUserId: value, idempotencyKey: `discord:${interaction.id}` };
 }
 
-/** Today's Events listed when the member has to choose one; 8 full-length titles with references fit Discord's limit. */
-const listedEvents = 8;
 const shownTitle = (activity: Activity) => outreachReportText(activity.title, 150) || "Untitled activity";
 
 /** The activity a member named by its reference or exact title. A title several dated activities share means today's. */
@@ -47,69 +46,134 @@ async function namedActivity(db: D1Database, reference: string, today: string): 
   return chosen[0]!;
 }
 
-/** Today's only Event in the organization's time zone, for a member who named no activity. */
-async function todaysEvent(db: D1Database, today: string): Promise<Activity> {
-  const result = await db.prepare(`SELECT id,title,service_date AS serviceDate FROM hours_activities
-    WHERE installation_id='primary' AND archived=0 AND mode='event' AND service_date=? ORDER BY event_start_local,title COLLATE NOCASE,id LIMIT ?`).bind(today, listedEvents + 1).all<Activity>();
-  const events = result.results ?? [];
-  if (!events.length) throw new HttpError(400, "There is no Outreach event today. To log another day, run /outreach-submit again and add the activity's exact title.");
-  if (events.length === 1) return events[0]!;
-  // A title that Discord formatting changes, or that two Events share, can only be chosen by its reference.
-  const key = (activity: Activity) => activity.title.toLowerCase();
-  const lines = events.slice(0, listedEvents).map((activity) => {
-    const title = shownTitle(activity); const unique = title === activity.title && events.filter((other) => key(other) === key(activity)).length === 1;
-    return `- ${title}${unique ? "" : ` (reference ${activity.id})`}`;
-  });
-  if (events.length > listedEvents) lines.push("- and more");
-  throw new HttpError(400, `There is more than one Outreach event today. Run /outreach-submit again and add one as the activity:\n${lines.join("\n")}`);
-}
-
 /** Discord's limits: 25 suggestions, and 100 characters for the text of each. */
 const suggestedActivities = 25;
 const suggestionLength = 100;
-const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** "Library Demo · Today" or "Library Demo · Dec 15", with the year when it is not this one. A long title is cut so the date always shows. */
-function suggestionName(activity: Activity, today: string) {
-  const [year, month, day] = activity.serviceDate.split("-");
-  const date = activity.serviceDate === today ? "Today" : `${months[Number(month) - 1]} ${Number(day)}${year === today.slice(0, 4) ? "" : `, ${year}`}`;
+function suggestionName(activity: Activity, today: string, date = activity.serviceDate === today ? "Today" : shortDate(activity.serviceDate, today)) {
   const title = activity.title.replace(/\s+/g, " ").trim() || "Untitled activity"; const room = suggestionLength - date.length - 3;
   return `${title.length > room ? `${title.slice(0, room - 1)}…` : title} · ${date}`;
 }
 
+type Loggable = { timeZone: string; today: string; activities: (Activity & { mode: string })[] };
 /**
- * The activities a linked member may log now, for the activity option of /outreach-submit: inside the reporting window or
- * reopened, never archived or in the future. Today's Events come first, then the newest. An account that is not linked to
- * exactly one active member gets none. The value is the activity's reference, so shared and long titles stay exact.
+ * The activities a linked member may log now, by title: inside the reporting window or reopened, never archived or in the
+ * future. Today's Events come first, then the newest. Undefined for an account that is not linked to exactly one active
+ * member.
  */
-const suggestActivities: DiscordModuleAutocompleteHandler = async (db, { option, value, discordUserId: account }, now) => {
-  if (option !== "activity") return [];
+async function loggableActivities(db: D1Database, account: string, search: string, now: number): Promise<Loggable | undefined> {
   const settings = await db.prepare(`SELECT e.reporting_days AS reportingDays,s.time_zone AS timeZone FROM hours_entry_settings e JOIN organization_settings s ON s.installation_id=e.installation_id
     WHERE e.installation_id='primary' AND (SELECT COUNT(*) FROM members WHERE installation_id='primary' AND discord_user_id=?)=1
       AND EXISTS(SELECT 1 FROM members WHERE installation_id='primary' AND discord_user_id=? AND active=1)`).bind(account, account).first<{ reportingDays: number; timeZone: string }>();
-  if (!settings) return [];
+  if (!settings) return undefined;
   const today = instantToCivil(now, settings.timeZone).date; const earliest = addCalendarDays(today, 1 - Number(settings.reportingDays));
-  const result = await db.prepare(`SELECT a.id,a.title,a.service_date AS serviceDate FROM hours_activities a
+  const result = await db.prepare(`SELECT a.id,a.title,a.service_date AS serviceDate,a.mode FROM hours_activities a
     WHERE a.installation_id='primary' AND a.archived=0 AND a.service_date<=? AND instr(lower(a.title),lower(?))>0
       AND (a.service_date>=? OR EXISTS(SELECT 1 FROM hours_reopen_windows w WHERE w.installation_id='primary' AND w.revoked=0 AND w.starts_ms<=? AND w.expires_ms>? AND (w.activity_id IS NULL OR w.activity_id=a.id)))
-    ORDER BY (a.service_date=? AND a.mode='event') DESC,a.service_date DESC,a.title COLLATE NOCASE,a.id LIMIT ?`).bind(today, value.trim(), earliest, now, now, today, suggestedActivities).all<Activity>();
-  return (result.results ?? []).map((activity) => ({ name: suggestionName(activity, today), value: activity.id }));
+    ORDER BY (a.service_date=? AND a.mode='event') DESC,a.service_date DESC,a.title COLLATE NOCASE,a.id LIMIT ?`).bind(today, search, earliest, now, now, today, suggestedActivities).all<Activity & { mode: string }>();
+  return { timeZone: settings.timeZone, today, activities: result.results ?? [] };
+}
+
+/** Suggestions for the activity option of /outreach-submit. The value is the activity's reference, so shared and long titles stay exact. */
+const suggestActivities: DiscordModuleAutocompleteHandler = async (db, { option, value, discordUserId: account }, now) => {
+  if (option !== "activity") return [];
+  const found = await loggableActivities(db, account, value.trim(), now);
+  return (found?.activities ?? []).map((activity) => ({ name: suggestionName(activity, found!.today), value: activity.id }));
 };
+
+type Reply = string | DiscordReply | DiscordFormReply;
+const colors = { done: "#23a55a", waiting: "#f0b232", refused: "#f23f43", report: "#5865f2" } as const;
+/** A record ID a button can carry: up to 40 characters without spaces. Every ID Outreach makes fits; a restored one may not. */
+const buttonState = (id: string | undefined) => id !== undefined && /^[\x21-\x7e]{1,40}$/.test(id) ? id : undefined;
+const reportButton = { action: "report", label: "View my report" } as const;
+
+type LogDraft = { activityId?: string; start?: string; end?: string; notes?: string };
+/** The form to log hours, with today's only Event chosen unless the member already named an activity. */
+async function logForm(db: D1Database, account: string, draft: LogDraft, now: number): Promise<Reply> {
+  const found = await loggableActivities(db, account, "", now);
+  if (!found) return outreachReportUnlinked;
+  const todays = found.activities.filter((activity) => activity.mode === "event" && activity.serviceDate === found.today);
+  let listed: Activity[] = found.activities;
+  if (draft.activityId && !listed.some((activity) => activity.id === draft.activityId)) {
+    const named = await db.prepare("SELECT id,title,service_date AS serviceDate FROM hours_activities WHERE installation_id='primary' AND archived=0 AND service_date<=? AND id=?").bind(found.today, draft.activityId).first<Activity>();
+    if (named) listed = [named, ...listed].slice(0, suggestedActivities);
+  }
+  if (!listed.length) return "There are no Outreach activities to log right now. Ask Staff to add yours.";
+  const chosen = listed.some((activity) => activity.id === draft.activityId) ? draft.activityId : todays.length === 1 ? todays[0]!.id : undefined;
+  const typed = (value: string | undefined, maximum: number) => value && value.length <= maximum ? { value } : {};
+  return { form: { action: "log", title: "Log outreach hours", fields: [
+    { id: "activity", kind: "dropdown", label: "Activity", placeholder: "Choose an activity", choices: listed.map((activity) => ({ label: suggestionName(activity, found.today), value: activity.id, ...(activity.id === chosen ? { selected: true } : {}) })) },
+    { id: "start", kind: "text", label: "Start time", description: "In 5-minute steps", placeholder: "9:00 AM", maximum: 8, ...typed(draft.start, 8) },
+    { id: "end", kind: "text", label: "End time", description: "In 5-minute steps", placeholder: "12:00 PM", maximum: 8, ...typed(draft.end, 8) },
+    { id: "notes", kind: "text", label: "Notes for Staff", description: "Optional. Only Staff see this.", placeholder: "What you helped with", long: true, required: false, maximum: 4000, ...typed(draft.notes, 4000) },
+  ] } };
+}
+
+/** Record the entry and answer with its receipt, or say why not with a way to try again. */
+async function logEntry(db: D1Database, account: string, idempotencyKey: string, draft: LogDraft, choose: (today: string) => Promise<Activity>, now: number): Promise<Reply> {
+  let activity: Activity | undefined;
+  try {
+    const startLocal = parseDiscordTime(draft.start ?? ""); const endLocal = parseDiscordTime(draft.end ?? "");
+    if (!startLocal || !endLocal) throw new HttpError(400, "Write each time with AM or PM, such as 9:00 AM or 2:30 PM. A 24-hour time such as 14:30 works too.");
+    const settings = await db.prepare("SELECT time_zone AS timeZone FROM organization_settings WHERE installation_id='primary'").first<{ timeZone: string }>();
+    if (!settings) throw new HttpError(409, "Outreach settings are unavailable.");
+    activity = await choose(instantToCivil(now, settings.timeZone).date);
+    if (endLocal <= startLocal) throw new HttpError(400, "The end time must be after the start time.");
+    const saved = await submitOutreachEntry(db, { channel: "discord", discordUserId: account }, {
+      activityId: activity.id, serviceDate: activity.serviceDate, startLocal, endLocal, taskNotes: draft.notes ?? "", idempotencyKey, expectedTimeZone: settings.timeZone,
+    }, now);
+    const receipt = saved.body as { id: string; serviceDate: string; durationMinutes: number };
+    return entryCard({ id: receipt.id, title: activity.title, serviceDate: receipt.serviceDate, startLocal, endLocal, timing: "clock", durationMinutes: receipt.durationMinutes }, saved.status === 200 ? "Hours already logged" : "Hours logged");
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status >= 500) throw error;
+    const state = buttonState(activity?.id ?? draft.activityId);
+    return { card: { title: "Hours not logged", description: error.message, color: colors.refused }, rows: [{ buttons: [{ action: "log-hours", ...(state ? { state } : {}), label: "Try again", style: "primary" }] }] };
+  }
+}
+
+type Entry = { id: string; title: string; serviceDate: string; startLocal: string; endLocal: string; timing: string; durationMinutes: number };
+const entryTimes = (entry: Entry) => entry.timing === "duration" ? "" : `${displayTime(entry.startLocal)} to ${displayTime(entry.endLocal)}`;
+function entryCard(entry: Entry, title: string, correction = false): DiscordReply {
+  const state = buttonState(entry.id); const times = entryTimes(entry);
+  return {
+    card: {
+      title, description: shownTitle(entry), color: correction ? colors.waiting : colors.done,
+      fields: [{ name: "Date", value: displayDate(entry.serviceDate), inline: true }, ...(times ? [{ name: "Time", value: times, inline: true }] : []), { name: "Total", value: outreachReportHours(entry.durationMinutes), inline: true }],
+      ...(correction ? { footer: "Your hours change only after Staff review." } : {}),
+    },
+    rows: [{ buttons: [...(state && !correction ? [{ action: "correct", state, label: "Request a correction" }] : []), reportButton] }],
+  };
+}
+
+/** One of the member's own entries, or undefined: the ID on a button proves nothing about who clicked it. */
+async function ownEntry(db: D1Database, account: string, id: string): Promise<Entry | undefined> {
+  return await db.prepare(`SELECT e.id,a.title,e.service_date AS serviceDate,e.start_local AS startLocal,e.end_local AS endLocal,e.timing,e.duration_minutes AS durationMinutes
+    FROM hours_entries e JOIN hours_activities a ON a.installation_id=e.installation_id AND a.id=e.activity_id JOIN members m ON m.installation_id=e.installation_id AND m.id=e.member_id
+    WHERE e.installation_id='primary' AND e.id=? AND e.status='counted' AND m.discord_user_id=? AND m.active=1`).bind(id, account).first<Entry>() ?? undefined;
+}
+const entryGone = "That entry is no longer counted or isn't yours. Run /outreach-report to see your current entries.";
+
+async function correctionForm(db: D1Database, account: string, id: string): Promise<Reply> {
+  const entry = await ownEntry(db, account, id); const state = buttonState(entry?.id);
+  if (!entry || !state) return entryGone;
+  const when = [shortDate(entry.serviceDate, entry.serviceDate), entryTimes(entry) || outreachReportHours(entry.durationMinutes)].join(", ");
+  const title = shownTitle(entry); const room = 100 - when.length - 2;
+  return { form: { action: "send-correction", state, title: "Request a correction", fields: [{ id: "message", kind: "text", label: "What should Staff change?", description: `${title.length > room ? `${title.slice(0, room - 1)}…` : title}, ${when}`, long: true, maximum: 4000 }] } };
+}
 
 async function submit(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
   const options = commandOptions(interaction, ["activity", "start", "end", "notes"]); const identity = linkedIdentity(interaction);
-  const reference = options.get("activity") ?? ""; const startLocal = options.get("start") ?? ""; const endLocal = options.get("end") ?? "";
-  if (!startLocal || !endLocal) throw new HttpError(400, "Provide start and end times.");
-  const settings = await db.prepare("SELECT time_zone AS timeZone FROM organization_settings WHERE installation_id='primary'").first<{ timeZone: string }>();
-  if (!settings) throw new HttpError(409, "Outreach settings are unavailable.");
-  const today = instantToCivil(now, settings.timeZone).date;
-  const activity = reference ? await namedActivity(db, reference, today) : await todaysEvent(db, today);
-  const saved = await submitOutreachEntry(db, { channel: "discord", discordUserId: identity.discordUserId }, {
-    activityId: activity.id, serviceDate: activity.serviceDate, startLocal, endLocal,
-    taskNotes: options.get("notes") ?? "", idempotencyKey: identity.idempotencyKey, expectedTimeZone: settings.timeZone,
-  }, now);
-  const receipt = saved.body as { id: string; serviceDate: string; durationMinutes: number };
-  return `${saved.status === 200 ? "This exact submission was already recorded" : "Participation recorded"}: ${receipt.durationMinutes} minutes for ${shownTitle(activity)} on ${receipt.serviceDate}. Receipt: ${receipt.id}`;
+  const reference = options.get("activity") ?? ""; const draft: LogDraft = { start: options.get("start"), end: options.get("end"), notes: options.get("notes") };
+  const found = await loggableActivities(db, identity.discordUserId, "", now);
+  if (!found) return outreachReportUnlinked;
+  const todays = found.activities.filter((activity) => activity.mode === "event" && activity.serviceDate === found.today);
+  // Without both times and one clear activity there is something to ask, so the form opens with what was typed.
+  if (!draft.start || !draft.end || !reference && todays.length !== 1) {
+    const named = reference ? await namedActivity(db, reference, found.today) : undefined;
+    return logForm(db, identity.discordUserId, { ...draft, activityId: named?.id }, now);
+  }
+  return logEntry(db, identity.discordUserId, identity.idempotencyKey, draft, async (today) => reference ? namedActivity(db, reference, today) : todays[0]!, now);
 }
 
 async function correction(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
@@ -133,7 +197,9 @@ const baseline = "SELECT starts_on FROM module_report_baselines WHERE installati
  * an account that is not linked to exactly one active member are discarded.
  */
 async function report(db: D1Database, interaction: DiscordModuleInteraction, _now: number) {
-  commandOptions(interaction, []); const discordUser = discordUserId(interaction);
+  commandOptions(interaction, []); return memberReport(db, discordUserId(interaction));
+}
+async function memberReport(db: D1Database, discordUser: string): Promise<Reply> {
   const [context, totals, recent, corrections] = await Promise.all([
     db.prepare(`SELECT (SELECT COUNT(*) FROM members WHERE installation_id='primary' AND discord_user_id=?) AS linked,
       (SELECT id FROM members WHERE installation_id='primary' AND discord_user_id=? AND active=1 ORDER BY id LIMIT 1) AS memberId,
@@ -153,18 +219,47 @@ async function report(db: D1Database, interaction: DiscordModuleInteraction, _no
       SELECT COUNT(*) AS open FROM hours_correction_requests WHERE installation_id='primary' AND status='open' AND requester_member_id IN (SELECT id FROM linked)`).bind(discordUser).first<{ open: number }>(),
   ]);
   if (!context || Number(context.linked) !== 1 || !context.memberId) return outreachReportUnlinked;
-  return outreachDiscordReport({
+  const entries = (recent.results ?? []).map((row) => ({ ...row, durationMinutes: Number(row.durationMinutes) }));
+  const choices = entries.filter((entry) => buttonState(entry.id)).map((entry) => ({ label: suggestionName(entry, "", shortDate(entry.serviceDate, entries[0]!.serviceDate)), value: entry.id }));
+  const card = outreachDiscordReport({
     startsOn: context.startsOn ?? null,
     totals: (totals.results ?? []).map((row) => ({ ...row, entries: Number(row.entries), activities: Number(row.activities), minutes: Number(row.minutes), periodEntries: Number(row.periodEntries), periodActivities: Number(row.periodActivities), periodMinutes: Number(row.periodMinutes) })),
-    recent: (recent.results ?? []).map((row) => ({ ...row, durationMinutes: Number(row.durationMinutes) })),
+    recent: entries,
     openCorrections: Number(corrections?.open ?? 0),
   });
+  return { card: { ...card, color: colors.report }, rows: [
+    ...(choices.length ? [{ dropdown: { action: "correct-entry", placeholder: "Correct a recent entry", choices } }] : []),
+    { buttons: [{ action: "log-hours", label: "Log hours", style: "primary" as const }] },
+  ] };
 }
 
 export const outreachDiscordHandlers: Readonly<Record<string, DiscordModuleInteractionHandler>> = Object.freeze({
   "outreach-submit": submit,
   "outreach-correction": correction,
   "outreach-report": report,
+});
+
+/** Clicks on Outreach's own messages. Each reads its records again for the account that clicked, because a message can be old. */
+export const outreachDiscordActions: Readonly<Record<string, DiscordModuleActionHandler>> = Object.freeze({
+  "log-hours": (db, action, now) => logForm(db, action.discordUserId, { activityId: action.state || undefined }, now),
+  log: (db, action, now) => {
+    const activityId = action.picks.activity?.[0] ?? "";
+    return logEntry(db, action.discordUserId, `discord:${action.interactionId}`, { activityId, start: action.fields.start, end: action.fields.end, notes: action.fields.notes?.trim() }, async () => {
+      const activity = await db.prepare("SELECT id,title,service_date AS serviceDate FROM hours_activities WHERE installation_id='primary' AND archived=0 AND id=?").bind(activityId).first<Activity>();
+      if (!activity) throw new HttpError(409, "That activity is no longer open. Choose another one.");
+      return activity;
+    }, now);
+  },
+  report: (db, action) => memberReport(db, action.discordUserId),
+  correct: (db, action) => correctionForm(db, action.discordUserId, action.state),
+  "correct-entry": (db, action) => correctionForm(db, action.discordUserId, action.values[0] ?? ""),
+  "send-correction": async (db, action, now) => {
+    const message = action.fields.message?.trim() ?? ""; const entry = await ownEntry(db, action.discordUserId, action.state);
+    if (!entry) return entryGone;
+    if (!message) return "Describe what Staff should change.";
+    await requestOutreachCorrection(db, { channel: "discord", discordUserId: action.discordUserId }, { message, receiptId: entry.id, idempotencyKey: `correction:discord:${action.interactionId}` }, now);
+    return { update: true, ...entryCard(entry, "Correction requested", true) };
+  },
 });
 
 export const outreachDiscordAutocomplete: Readonly<Record<string, DiscordModuleAutocompleteHandler>> = Object.freeze({ "outreach-submit": suggestActivities });

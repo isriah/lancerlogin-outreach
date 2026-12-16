@@ -70,9 +70,9 @@ const manifest = defineModuleManifest({
   jobs: [{ id: "hour-tracking.publication", interval: 300_000, label: "Outreach event publication" }],
   discordCommands: [
     { name: "outreach-submit", type: 1, description: "Record completed Outreach participation for your linked member", options: [
-      { name: "start", description: "Local start time in HH:MM format", type: 3, required: true },
-      { name: "end", description: "Local end time in HH:MM format", type: 3, required: true },
-      { name: "activity", description: "Pick from the list or type to search; leave out for today's event", type: 3, autocomplete: true },
+      { name: "activity", description: "Pick from the list or type to search; leave everything out to fill in a form", type: 3, autocomplete: true },
+      { name: "start", description: "Start time, such as 9:00 AM or 14:30", type: 3 },
+      { name: "end", description: "End time, such as 12:00 PM or 16:00", type: 3 },
       { name: "notes", description: "Private task notes for Staff", type: 3 },
     ] },
     { name: "outreach-correction", type: 1, description: "Ask Staff to review linked Outreach participation", options: [
@@ -81,6 +81,10 @@ const manifest = defineModuleManifest({
       { name: "date", description: "Service date in YYYY-MM-DD format", type: 3 },
     ] },
     { name: "outreach-report", type: 1, description: "Privately view your Outreach participation summary" },
+  ],
+  discordActions: [
+    { id: "log-hours", kind: "button" }, { id: "log", kind: "form" }, { id: "report", kind: "button" },
+    { id: "correct", kind: "button" }, { id: "correct-entry", kind: "dropdown" }, { id: "send-correction", kind: "form" },
   ],
   reportDatasets: [
     { id: "outreach.members", label: "Members - Outreach", description: "Member-level Outreach participation totals.", rowIdentity: "core.member.identity", capability: "hours.manage", fields: outreachMemberFields, filters: ["period", "roster", "labels", "outreach-labels"], groupBy: ["core.member.identity"], defaultColumns: ["core.member.name", "outreach.member.minutes", "outreach.member.entries", "outreach.member.activities"], defaultSort: { field: "core.member.name", direction: "asc" }, relationships: [{ dataset: "core.members", localField: "core.member.identity", foreignField: "core.member.identity" }] },
