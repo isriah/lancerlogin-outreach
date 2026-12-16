@@ -177,6 +177,7 @@ test("a post that fails is retried a few times, explained to Admins and tried ag
   assert.equal(service.sent.length, 5, "one try per run, five in all");
   const settings = (body, method = "PUT", use = discord()) => checkInSettingsRoute(db, use, "admin", new Request("https://api.example.test/admin/hours/check-in-settings", { method }), body, now);
   const shown = await settings(undefined, "GET"); assert.match(shown.body.problem, /can't post in that channel/); assert.doesNotMatch(JSON.stringify(shown.body), /secret/);
+  const ended = now; now = at("12:30"); assert.equal((await settings(undefined, "GET")).body.problem, null, "an event that has ended is never posted, so there is nothing to try again"); now = ended;
   assert.equal((await settings({ enabled: true, postEvents: true, channelId: channel, revision: 1 })).body.problem, null);
   assert.deepEqual(await processCheckInPosts(db, discord(), now), { posted: 1 });
   for (const options of [{ posts: 0 }, { enabled: 0, posts: 1 }]) { const off = database(options); event(off, "today"); assert.deepEqual(await processCheckInPosts(off, discord(), at("09:00")), { posted: 0 }); }

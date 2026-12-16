@@ -52,7 +52,8 @@ export async function processCheckInPosts(db: D1Database, discord: Discord, now 
   return { posted: 1, ...(due.length > 1 ? { more: true as const } : {}) };
 }
 
-/** Why the newest of a day's posts failed, for the settings page. */
-export async function checkInPostProblem(db: D1Database, today: string): Promise<string | null> {
-  return (await db.prepare("SELECT last_error AS problem FROM hours_check_in_posts WHERE installation_id='primary' AND service_date=? AND message_id IS NULL AND last_error IS NOT NULL ORDER BY next_attempt_ms DESC LIMIT 1").bind(today).first<{ problem: string }>())?.problem ?? null;
+/** Why the newest of today's posts failed, for the settings page. An Event that has ended or been archived is never posted, so its failure no longer matters. */
+export async function checkInPostProblem(db: D1Database, today: string, time: string): Promise<string | null> {
+  return (await db.prepare(`SELECT p.last_error AS problem FROM hours_check_in_posts p JOIN hours_activities a ON a.installation_id=p.installation_id AND a.id=p.activity_id AND a.service_date=p.service_date
+    WHERE p.installation_id='primary' AND p.service_date=? AND p.message_id IS NULL AND p.last_error IS NOT NULL AND a.archived=0 AND (a.event_end_local IS NULL OR a.event_end_local>?) ORDER BY p.next_attempt_ms DESC LIMIT 1`).bind(today, time).first<{ problem: string }>())?.problem ?? null;
 }

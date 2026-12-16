@@ -16,8 +16,8 @@ const usable = (channel: RawChannel) => [0, 5].includes(Number(channel.type)) &&
 const notConnected = () => new HttpError(409, "Discord is not set up. Set it up in Settings > Integrations first.");
 
 async function settingsBody(db: D1Database, discord: Discord, now: number) {
-  const settings = await readCheckInSettings(db); const today = instantToCivil(now, await outreachTimeZone(db)).date;
-  return { ...settings, discordReady: await discord.ready(), problem: settings.enabled && settings.postEvents ? await checkInPostProblem(db, today) : null };
+  const settings = await readCheckInSettings(db); const local = instantToCivil(now, await outreachTimeZone(db));
+  return { ...settings, discordReady: await discord.ready(), problem: settings.enabled && settings.postEvents ? await checkInPostProblem(db, local.date, local.time.slice(0, 5)) : null };
 }
 
 // The caller must require current Administrator authority.
