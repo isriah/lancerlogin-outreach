@@ -8,11 +8,15 @@ import { archivedTeamForMembers, closedActivityForMembers, ensureOtherServiceAct
 
 type Row = Record<string, unknown>;
 type RouteResult = { status: number; body: unknown };
+/** A Discord check-in this entry finishes: it must still be open, and goes in the transaction that records the entry. */
+type FinishedCheckIn = { checkIn?: { id: string; memberId: string } };
+/** A check-out rounds to the nearest five minutes, so it can end this long after the click. */
+const checkOutTolerance = 150_000;
 export type OutreachEntryContext =
-  | { channel: "staff"; actor: string }
+  | { channel: "staff"; actor: string } & FinishedCheckIn
   // `first` is Core's FIRST connection, used to name a team a member adds. Without it, the typed name is kept.
   | { channel: "public"; first?: FirstTeamLookup }
-  | { channel: "discord"; discordUserId: string };
+  | { channel: "discord"; discordUserId: string } & FinishedCheckIn;
 
 const installationId = "primary";
 const object = (value: unknown): value is Row => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -251,25 +255,28 @@ export async function submitOutreachEntry(db: D1Database, contextValue: Outreach
   const activity = selfLogged ? await selfLoggedActivity(db, kind as Exclude<EntryKind, "activity">, selfLogged, serviceDate, now, contextValue.channel === "public" ? contextValue.first : undefined) : await resolveActivity(db, inputValue, serviceDate);
   const reopened = await reopenedFor(String(activity.id));
   if (contextValue.channel !== "staff" && !inWindow && !reopened) throw outsideWindow();
-  const timing = selfLogged ? "duration" : "clock";
-  const resolved = selfLogged ? durationOutreachTiming(serviceDate, settings.timeZone, selfLogged.durationMinutes) : resolveOutreachTiming(inputValue, serviceDate, settings.timeZone, now); const id = crypto.randomUUID(); const actor = contextValue.channel === "staff" ? contextValue.actor : null;
+  const timing = selfLogged ? "duration" : "clock"; const checkIn = contextValue.channel === "public" ? undefined : contextValue.checkIn;
+  if (checkIn && checkIn.memberId !== String(member.id)) throw new HttpError(409, "That check-in belongs to another member");
+  const checkInGuard = checkIn ? "AND EXISTS(SELECT 1 FROM hours_check_ins WHERE installation_id=? AND id=? AND member_id=? AND activity_id=?)" : ""; const checkInValues = checkIn ? [installationId, checkIn.id, checkIn.memberId, activity.id] : [];
+  const resolved = selfLogged ? durationOutreachTiming(serviceDate, settings.timeZone, selfLogged.durationMinutes) : resolveOutreachTiming(inputValue, serviceDate, settings.timeZone, checkIn ? now + checkOutTolerance : now); const id = crypto.randomUUID(); const actor = contextValue.channel === "staff" ? contextValue.actor : null;
   const attribution = contextValue.channel === "staff" ? "staff_recorded" : contextValue.channel === "public" ? "self_asserted" : "linked_discord";
   const entryValues = [String(member.id), String(activity.id), serviceDate, settings.timeZone, resolved.startLocal, resolved.endLocal, resolved.startOccurrence, resolved.endOccurrence, resolved.startMs, resolved.endMs, resolved.startOffsetSeconds, resolved.endOffsetSeconds, resolved.durationMinutes, notes, timing];
   const auditId = crypto.randomUUID(); const channelIdentityGuard = contextValue.channel === "staff" ? "" : contextValue.channel === "public" ? "AND active=1 AND external_id=?" : "AND active=1 AND discord_user_id=?";
   const identityGuardValue = contextValue.channel === "public" ? text(inputValue.memberExternalId, 80) : contextValue.channel === "discord" ? contextValue.discordUserId : undefined;
   const reopenGuard = reopened ? "AND EXISTS(SELECT 1 FROM hours_reopen_windows WHERE installation_id=? AND revoked=0 AND starts_ms<=? AND expires_ms>? AND (activity_id IS NULL OR activity_id=?))" : "";
-  const guardValues: unknown[] = [installationId, settings.revision, settings.reportingDays, installationId, settings.timeZone, installationId, member.id, ...(identityGuardValue === undefined ? [] : [identityGuardValue]), installationId, activity.id, activity.revision, ...(reopened ? [installationId, now, now, activity.id] : []), installationId, contextValue.channel, keyHash];
+  const guardValues: unknown[] = [installationId, settings.revision, settings.reportingDays, installationId, settings.timeZone, installationId, member.id, ...(identityGuardValue === undefined ? [] : [identityGuardValue]), installationId, activity.id, activity.revision, ...(reopened ? [installationId, now, now, activity.id] : []), ...checkInValues, installationId, contextValue.channel, keyHash];
   try {
     const results = await db.batch([
       db.prepare(`INSERT INTO hours_entries(installation_id,id,member_id,activity_id,service_date,time_zone,start_local,end_local,start_occurrence,end_occurrence,start_ms,end_ms,start_offset_seconds,end_offset_seconds,duration_minutes,task_notes,timing,status,channel,attribution,actor_user_id,revision,created_at,updated_at)
         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'counted',?,?,?,0,?,? WHERE EXISTS(SELECT 1 FROM hours_entry_settings WHERE installation_id=? AND revision=? AND reporting_days=?)
         AND EXISTS(SELECT 1 FROM organization_settings WHERE installation_id=? AND time_zone=?) AND EXISTS(SELECT 1 FROM members WHERE installation_id=? AND id=? ${channelIdentityGuard})
         AND EXISTS(SELECT 1 FROM hours_activities a WHERE a.installation_id=? AND a.id=? AND a.revision=? AND a.archived=0)
-        ${reopenGuard} AND NOT EXISTS(SELECT 1 FROM hours_submission_keys WHERE installation_id=? AND channel=? AND key_hash=?)`)
+        ${reopenGuard} ${checkInGuard} AND NOT EXISTS(SELECT 1 FROM hours_submission_keys WHERE installation_id=? AND channel=? AND key_hash=?)`)
         .bind(installationId, id, ...entryValues, contextValue.channel, attribution, actor, nowText, nowText, ...guardValues),
       db.prepare("INSERT INTO audit_log(id,installation_id,actor_user_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,?,?, 'outreach.entry_created','outreach_entry',?,?,? WHERE changes()=1").bind(auditId, installationId, actor, id, JSON.stringify({ channel: contextValue.channel, ...(contextValue.channel === "staff" ? { reason: staffReason } : {}) }), nowText),
       db.prepare(`INSERT INTO hours_entry_revisions(installation_id,entry_id,revision,member_id,activity_id,action,reason,actor_user_id,snapshot_json,created_at) SELECT installation_id,id,0,member_id,activity_id,'created',?,actor_user_id,${snapshotSql},? FROM hours_entries WHERE installation_id=? AND id=? AND EXISTS(SELECT 1 FROM audit_log WHERE id=?)`).bind(staffReason, nowText, installationId, id, auditId),
       db.prepare(`INSERT INTO hours_submission_keys(installation_id,channel,key_hash,fingerprint,entry_id,receipt_json,created_at) SELECT installation_id,channel,?,?,id,${snapshotSql},? FROM hours_entries WHERE installation_id=? AND id=? AND EXISTS(SELECT 1 FROM audit_log WHERE id=?)`).bind(keyHash, fingerprint, nowText, installationId, id, auditId),
+      ...(checkIn ? [db.prepare("DELETE FROM hours_check_ins WHERE installation_id=? AND id=? AND member_id=? AND EXISTS(SELECT 1 FROM audit_log WHERE id=?)").bind(installationId, checkIn.id, checkIn.memberId, auditId)] : []),
     ]);
     if (results[0]?.meta?.changes !== 1 || results.slice(1).some((result) => result.meta?.changes !== 1)) throw new HttpError(409, "Outreach entry eligibility or access changed; reload before retrying");
   } catch (error) {

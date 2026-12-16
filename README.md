@@ -49,8 +49,19 @@ Members whose roster record is linked to their Discord account (with Core's `/pa
 - **`/outreach-submit`** alone opens a form: an activity list, start and end times, and optional private notes for Staff. The list holds up to 25 activities the member can log now: today's Events first, then the newest, inside the reporting window or reopened, and never archived or future ones. Today's only Event is already chosen. Times are never filled in from the Event. A member can write `9:00 AM`, `2:30 pm` or a 24-hour time such as `14:30`; `2:00` without AM or PM is refused. Typing **start** and **end** as options skips the form when there is one Event today or **activity** names one, by picking a suggestion, exact title or reference; otherwise the form opens with what was typed. The reply is a receipt with the activity, date, times and total, and buttons to request a correction or see the report. A refused entry records nothing, says why and offers **Try again** with the same activity. Discord does not keep the typed times.
 - **Request a correction** on a receipt, or an entry picked from the report, opens a form that already knows the entry. Only the member whose entry it is can use it. **`/outreach-correction`** still takes a message with an optional receipt reference or service date. Totals change only after Staff review.
 - **`/outreach-report`** shows the member their own counted participation as a card. With an Outreach reporting start date (operational baseline) set in **Settings > Outreach > General**, it gives hours, distinct activities and entries since that date, by activity type (Event, Team Support, Other Service), and an all-time line; without one, all-time totals by type. Then up to 5 of the most recent counted entries, the number of corrections waiting for review, a list to correct one of those entries and a **Log hours** button. Hours are total minutes divided by 60 to two decimals, as the Outreach page shows them. Voided entries and task notes are never included, and activity titles lose Discord formatting characters. It takes no options and reads the member's account, totals, recent entries and open corrections as one D1 batch. A Discord account that is not linked to exactly one active roster member is told to use `/pair` or ask an Operator to check the roster link.
+- **`/outreach-checkin`** checks the member in to and out of today's Event. See below.
 
 These buttons and forms need module SDK 1.17.0.
+
+### Check-in and check-out
+
+Off until an Admin turns on **Settings > Outreach > General > Discord check-in**. A linked member runs `/outreach-checkin` and clicks **Check in**; with several Events today they choose one first. The message then offers **Check out**, which logs the hours and shows the receipt. Discord removes private messages when the app reloads, so running the command again always shows where the member is.
+
+- **Times** round to the nearest 5 minutes. Check-in works on the Event's own day, and a member is checked in to one Event at a time.
+- **Forgotten check-outs** log nothing. From the next day `/outreach-checkin`, the report and receipts offer a way to enter the end time, or to say **I wasn't there**, which removes the check-in. Members can do this while the Event is inside the reporting window. Staff can at any time, under **Open check-ins** on the Outreach page.
+- **Channel post.** Optionally, LancerLogin posts each Event in a chosen channel at 8:00 AM on its day, or an hour before an Event that starts before 9:00 AM. Anyone in the channel can use its **Check in** and **Check out** buttons, and only they see the reply. The post is not changed when the Event is edited later.
+- Turning check-in off stops new check-ins. Members can still finish the open ones.
+- A check-in shows when someone clicked, not where they were.
 
 ## Checking team numbers with FIRST
 

@@ -201,7 +201,7 @@ function coalescing(db) {
   return { batches, prepare: (sql) => wrap(db.prepare(sql)), batch: () => { throw new Error("unexpected explicit batch"); } };
 }
 
-test("the handler issues its four reads together, as one D1 batch", async () => {
+test("the handler issues its five reads together, as one D1 batch", async () => {
   const db = linkedDatabase();
   setStartDate(db, "2026-09-01");
   entry(db, { activityId: activity(db, "batched", "event", "2026-11-10", "Test Batched Event"), serviceDate: "2026-11-10", minutes: 60 });
@@ -209,7 +209,7 @@ test("the handler issues its four reads together, as one D1 batch", async () => 
   const scoped = coalescing(db);
   const content = await report(scoped);
   assert.equal(scoped.batches.length, 1);
-  assert.equal(scoped.batches[0].length, 4);
+  assert.equal(scoped.batches[0].length, 5);
   assert.match(content.card.description, /Since Sep 1, 2026: \*\*1\.00 hours\*\* across \*\*1 activity\*\* \(1 entry\)\./);
   assert.equal(content.card.footer, "1 correction waiting for Staff review");
 });

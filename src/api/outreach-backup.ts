@@ -1,4 +1,5 @@
-// Outreach's portable backup section. Plugin sections use module backup version 5; version 4 sections, from before each
+// Outreach's portable backup section. Plugin sections use module backup version 6; version 5 sections, from before Discord
+// check-in, have no check-ins and leave it turned off; version 4 sections, from before each
 // publication destination had its own automatic switch, set both switches from the single one. Version 3 sections, from before
 // supported teams recorded member additions and entries recorded their timing, also gain those columns' defaults. Backups made while Outreach was
 // first-party (entire-installation schema 25 through 43) carried these tables in Core's section as module backup version 2;
@@ -28,6 +29,8 @@ export const outreachBackupTables = {
   hours_activity_publications: ["installation_id", "activity_id", "time_zone", "start_local", "end_local", "start_occurrence", "end_occurrence", "start_ms", "end_ms", "google_calendar", "discord", "status", "revision", "actor_user_id", "reviewed_by_user_id", "reviewed_at", "created_at", "updated_at"],
   hours_publication_operations: ["installation_id", "activity_id", "publication_revision", "provider", "status", "attempts", "next_attempt_at", "external_id", "last_error", "lease_token", "lease_expires_at", "created_at", "updated_at", "action", "event_snapshot_json"],
   hours_public_form_settings: ["installation_id", "member_validation", "revision", "updated_at"],
+  hours_check_in_settings: ["installation_id", "enabled", "post_events", "channel_id", "channel_name", "revision", "updated_at"],
+  hours_check_ins: ["installation_id", "id", "member_id", "activity_id", "service_date", "checked_in_ms", "created_at"],
 } as const satisfies Record<string, readonly string[]>;
 type Table = keyof typeof outreachBackupTables;
 const tableNames = Object.keys(outreachBackupTables) as Table[];
@@ -39,6 +42,8 @@ const firstCoreSchema: Readonly<Record<Table, number>> = {
   hours_activity_publications: 27, hours_publication_operations: 27,
   hours_labels: 29, hours_activity_labels: 29, hours_publication_settings: 29,
   hours_public_form_settings: 33,
+  // Added in plugin backup version 6, so never in Core's section.
+  hours_check_in_settings: Number.POSITIVE_INFINITY, hours_check_ins: Number.POSITIVE_INFINITY,
 };
 
 /** Columns a Core-section table carried at a historical backup schema. */
@@ -104,7 +109,13 @@ function version4Defaults(tables: ModuleBackupTables): Tables {
   return { ...tables, hours_publication_settings: rows.map((row) => ({ ...row, google_calendar_automatic: row.automatic, discord_automatic: row.automatic })) } as Tables;
 }
 
+/** Version 5 rows predate Discord check-in: nobody was checked in, and it was not turned on. */
+const version5Defaults = (tables: ModuleBackupTables): Tables => ({ ...tables, hours_check_in_settings: [], hours_check_ins: [] }) as Tables;
+
 function validate(tables: ModuleBackupTables) {
+  const checkIn = tables.hours_check_in_settings ?? [];
+  if (checkIn.length > 1 || checkIn.some((row) => [row.enabled, row.post_events].some((value) => value !== 0 && value !== 1) || row.channel_id !== null && !/^\d{10,24}$/.test(String(row.channel_id)) || row.post_events === 1 && row.channel_id === null || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0 || !validTimestamp(row.updated_at))) throw new HttpError(400, "Backup Discord check-in settings are invalid");
+  if ((tables.hours_check_ins ?? []).some((row) => !Number.isSafeInteger(row.checked_in_ms) || Number(row.checked_in_ms) <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(String(row.service_date)) || !validTimestamp(row.created_at))) throw new HttpError(400, "Backup Discord check-ins are invalid");
   const settings = tables.hours_public_form_settings ?? [];
   if (settings.length > 1 || settings.some((row) => !["off", "validity", "name"].includes(String(row.member_validation)) || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0 || Number(row.revision) >= Number.MAX_SAFE_INTEGER || !validTimestamp(row.updated_at))) throw new HttpError(400, "Backup public form privacy settings are invalid");
   if ((tables.hours_teams ?? []).some((row) => row.added_by_member !== 0 && row.added_by_member !== 1)) throw new HttpError(400, "Backup supported team sources are invalid");
@@ -123,13 +134,14 @@ function validate(tables: ModuleBackupTables) {
 const pending = (row: Readonly<Row>) => ["pending", "processing"].includes(String(row.status));
 
 export const outreachBackupAdapter: ModuleBackupAdapter = {
-  version: 5,
+  version: 6,
   tables: outreachBackupTables,
   normalize(tables, fromVersion, source) {
     // Version 2 rows exist only in Core's section of historical backups; plugin sections start at version 3.
     if (source.coreSection && fromVersion === 2) return normalizeCoreSection(tables, source);
-    if (!source.coreSection && fromVersion === 3) return version4Defaults(version3Defaults(tables));
-    if (!source.coreSection && fromVersion === 4) return version4Defaults(tables);
+    if (!source.coreSection && fromVersion === 3) return version5Defaults(version4Defaults(version3Defaults(tables)));
+    if (!source.coreSection && fromVersion === 4) return version5Defaults(version4Defaults(tables));
+    if (!source.coreSection && fromVersion === 5) return version5Defaults(tables);
     throw new HttpError(400, `Backup data for Outreach Participation uses module backup version ${fromVersion}, which this plugin cannot upgrade`);
   },
   validate,

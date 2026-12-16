@@ -179,5 +179,6 @@ test("a correction starts from the member's own entry and changes nothing until 
 
 test("every action the messages use is declared with its kind and has a handler", () => {
   assert.deepEqual(Object.keys(outreachDiscordActions).sort(), manifest.discordActions.map((action) => action.id).sort());
-  assert.deepEqual(Object.fromEntries(manifest.discordActions.map((action) => [action.id, action.kind])), { "log-hours": "button", log: "form", report: "button", correct: "button", "correct-entry": "dropdown", "send-correction": "form" });
+  assert.deepEqual(Object.fromEntries(manifest.discordActions.map((action) => [action.id, action.kind])), { "log-hours": "button", log: "form", report: "button", correct: "button", "correct-entry": "dropdown", "send-correction": "form",
+    "check-in": "button", "check-in-choose": "dropdown", "check-in-view": "button", "check-out": "button", "event-check-in": "button", "event-check-out": "button", "end-time": "button", "finish-check-in": "form", "not-there": "button" });
 });

@@ -4,8 +4,11 @@ import { HttpError } from "@lancerlogin/module-sdk/api";
 import type { DiscordFormReply, DiscordModuleActionHandler, DiscordModuleAutocompleteHandler, DiscordModuleInteraction, DiscordModuleInteractionHandler, DiscordReply } from "@lancerlogin/module-sdk/api";
 import { submitOutreachEntry } from "./outreach-entries.ts";
 import { requestOutreachCorrection } from "./outreach-review.ts";
-import { displayDate, displayTime, parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
-import { outreachDiscordReport, outreachReportHours, outreachReportText, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
+import { openCheckIns, outreachTimeZone } from "./outreach-check-in.ts";
+import { buttonState, cardColors, type CardEntry as Entry, entryCard, entryTimes, shownTitle, unfinishedButton } from "./outreach-discord-cards.ts";
+import { checkInView, outreachCheckInActions } from "./outreach-discord-check-in.ts";
+import { parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
+import { outreachDiscordReport, outreachReportHours, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
 
 type Activity = { id: string; title: string; serviceDate: string };
 
@@ -32,7 +35,6 @@ function linkedIdentity(interaction: DiscordModuleInteraction) {
   return { discordUserId: value, idempotencyKey: `discord:${interaction.id}` };
 }
 
-const shownTitle = (activity: Activity) => outreachReportText(activity.title, 150) || "Untitled activity";
 
 /** The activity a member named by its reference or exact title. A title several dated activities share means today's. */
 async function namedActivity(db: D1Database, reference: string, today: string): Promise<Activity> {
@@ -83,11 +85,6 @@ const suggestActivities: DiscordModuleAutocompleteHandler = async (db, { option,
 };
 
 type Reply = string | DiscordReply | DiscordFormReply;
-const colors = { done: "#23a55a", waiting: "#f0b232", refused: "#f23f43", report: "#5865f2" } as const;
-/** A record ID a button can carry: up to 40 characters without spaces. Every ID Outreach makes fits; a restored one may not. */
-const buttonState = (id: string | undefined) => id !== undefined && /^[\x21-\x7e]{1,40}$/.test(id) ? id : undefined;
-const reportButton = { action: "report", label: "View my report" } as const;
-
 type LogDraft = { activityId?: string; start?: string; end?: string; notes?: string };
 /** The form to log hours, with today's only Event chosen unless the member already named an activity. */
 async function logForm(db: D1Database, account: string, draft: LogDraft, now: number): Promise<Reply> {
@@ -124,26 +121,18 @@ async function logEntry(db: D1Database, account: string, idempotencyKey: string,
       activityId: activity.id, serviceDate: activity.serviceDate, startLocal, endLocal, taskNotes: draft.notes ?? "", idempotencyKey, expectedTimeZone: settings.timeZone,
     }, now);
     const receipt = saved.body as { id: string; serviceDate: string; durationMinutes: number };
-    return entryCard({ id: receipt.id, title: activity.title, serviceDate: receipt.serviceDate, startLocal, endLocal, timing: "clock", durationMinutes: receipt.durationMinutes }, saved.status === 200 ? "Hours already logged" : "Hours logged");
+    return entryCard({ id: receipt.id, title: activity.title, serviceDate: receipt.serviceDate, startLocal, endLocal, timing: "clock", durationMinutes: receipt.durationMinutes }, saved.status === 200 ? "Hours already logged" : "Hours logged", { unfinished: await hasUnfinishedCheckIn(db, account, now) });
   } catch (error) {
     if (!(error instanceof HttpError) || error.status >= 500) throw error;
     const state = buttonState(activity?.id ?? draft.activityId);
-    return { card: { title: "Hours not logged", description: error.message, color: colors.refused }, rows: [{ buttons: [{ action: "log-hours", ...(state ? { state } : {}), label: "Try again", style: "primary" }] }] };
+    return { card: { title: "Hours not logged", description: error.message, color: cardColors.refused }, rows: [{ buttons: [{ action: "log-hours", ...(state ? { state } : {}), label: "Try again", style: "primary" }] }] };
   }
 }
 
-type Entry = { id: string; title: string; serviceDate: string; startLocal: string; endLocal: string; timing: string; durationMinutes: number };
-const entryTimes = (entry: Entry) => entry.timing === "duration" ? "" : `${displayTime(entry.startLocal)} to ${displayTime(entry.endLocal)}`;
-function entryCard(entry: Entry, title: string, correction = false): DiscordReply {
-  const state = buttonState(entry.id); const times = entryTimes(entry);
-  return {
-    card: {
-      title, description: shownTitle(entry), color: correction ? colors.waiting : colors.done,
-      fields: [{ name: "Date", value: displayDate(entry.serviceDate), inline: true }, ...(times ? [{ name: "Time", value: times, inline: true }] : []), { name: "Total", value: outreachReportHours(entry.durationMinutes), inline: true }],
-      ...(correction ? { footer: "Your hours change only after Staff review." } : {}),
-    },
-    rows: [{ buttons: [...(state && !correction ? [{ action: "correct", state, label: "Request a correction" }] : []), reportButton] }],
-  };
+/** Whether the member has a check-in from an earlier day without an end time. */
+async function hasUnfinishedCheckIn(db: D1Database, account: string, now: number) {
+  const open = await openCheckIns(db, account);
+  return open.length > 0 && open[0]!.serviceDate < instantToCivil(now, await outreachTimeZone(db)).date;
 }
 
 /** One of the member's own entries, or undefined: the ID on a button proves nothing about who clicked it. */
@@ -192,15 +181,15 @@ const linkedMember = "linked AS (SELECT id FROM members WHERE installation_id='p
 const baseline = "SELECT starts_on FROM module_report_baselines WHERE installation_id='primary' AND module_id='hour-tracking'";
 
 /**
- * /outreach-report: the linked member's own counted participation, privately. Its four reads are independent and keyed by
+ * /outreach-report: the linked member's own counted participation, privately. Its five reads are independent and keyed by
  * the Discord account, so they start together and Core's module-scoped database sends them as one D1 batch. Reads made for
  * an account that is not linked to exactly one active member are discarded.
  */
-async function report(db: D1Database, interaction: DiscordModuleInteraction, _now: number) {
-  commandOptions(interaction, []); return memberReport(db, discordUserId(interaction));
+async function report(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
+  commandOptions(interaction, []); return memberReport(db, discordUserId(interaction), now);
 }
-async function memberReport(db: D1Database, discordUser: string): Promise<Reply> {
-  const [context, totals, recent, corrections] = await Promise.all([
+async function memberReport(db: D1Database, discordUser: string, now: number): Promise<Reply> {
+  const [context, totals, recent, corrections, unfinished] = await Promise.all([
     db.prepare(`SELECT (SELECT COUNT(*) FROM members WHERE installation_id='primary' AND discord_user_id=?) AS linked,
       (SELECT id FROM members WHERE installation_id='primary' AND discord_user_id=? AND active=1 ORDER BY id LIMIT 1) AS memberId,
       (${baseline}) AS startsOn`).bind(discordUser, discordUser).first<{ linked: number; memberId: string | null; startsOn: string | null }>(),
@@ -217,6 +206,9 @@ async function memberReport(db: D1Database, discordUser: string): Promise<Reply>
       WHERE e.installation_id='primary' AND e.status='counted' AND e.member_id IN (SELECT id FROM linked) ORDER BY e.start_ms DESC,e.id DESC LIMIT 5`).bind(discordUser).all<OutreachReportEntry>(),
     db.prepare(`WITH ${linkedMember}
       SELECT COUNT(*) AS open FROM hours_correction_requests WHERE installation_id='primary' AND status='open' AND requester_member_id IN (SELECT id FROM linked)`).bind(discordUser).first<{ open: number }>(),
+    db.prepare(`WITH ${linkedMember}
+      SELECT MIN(c.service_date) AS serviceDate,(SELECT time_zone FROM organization_settings WHERE installation_id='primary') AS timeZone FROM hours_check_ins c
+      WHERE c.installation_id='primary' AND c.member_id IN (SELECT id FROM linked)`).bind(discordUser).first<{ serviceDate: string | null; timeZone: string | null }>(),
   ]);
   if (!context || Number(context.linked) !== 1 || !context.memberId) return outreachReportUnlinked;
   const entries = (recent.results ?? []).map((row) => ({ ...row, durationMinutes: Number(row.durationMinutes) }));
@@ -227,9 +219,9 @@ async function memberReport(db: D1Database, discordUser: string): Promise<Reply>
     recent: entries,
     openCorrections: Number(corrections?.open ?? 0),
   });
-  return { card: { ...card, color: colors.report }, rows: [
+  return { card: { ...card, color: cardColors.report }, rows: [
     ...(choices.length ? [{ dropdown: { action: "correct-entry", placeholder: "Correct a recent entry", choices } }] : []),
-    { buttons: [{ action: "log-hours", label: "Log hours", style: "primary" as const }] },
+    { buttons: [{ action: "log-hours", label: "Log hours", style: "primary" as const }, ...(unfinished?.serviceDate && unfinished.timeZone && unfinished.serviceDate < instantToCivil(now, unfinished.timeZone).date ? [unfinishedButton] : [])] },
   ] };
 }
 
@@ -237,6 +229,7 @@ export const outreachDiscordHandlers: Readonly<Record<string, DiscordModuleInter
   "outreach-submit": submit,
   "outreach-correction": correction,
   "outreach-report": report,
+  "outreach-checkin": async (db, interaction, now) => { commandOptions(interaction, []); return checkInView(db, discordUserId(interaction), now); },
 });
 
 /** Clicks on Outreach's own messages. Each reads its records again for the account that clicked, because a message can be old. */
@@ -250,7 +243,8 @@ export const outreachDiscordActions: Readonly<Record<string, DiscordModuleAction
       return activity;
     }, now);
   },
-  report: (db, action) => memberReport(db, action.discordUserId),
+  report: (db, action, now) => memberReport(db, action.discordUserId, now),
+  ...outreachCheckInActions,
   correct: (db, action) => correctionForm(db, action.discordUserId, action.state),
   "correct-entry": (db, action) => correctionForm(db, action.discordUserId, action.values[0] ?? ""),
   "send-correction": async (db, action, now) => {
@@ -258,7 +252,7 @@ export const outreachDiscordActions: Readonly<Record<string, DiscordModuleAction
     if (!entry) return entryGone;
     if (!message) return "Describe what Staff should change.";
     await requestOutreachCorrection(db, { channel: "discord", discordUserId: action.discordUserId }, { message, receiptId: entry.id, idempotencyKey: `correction:discord:${action.interactionId}` }, now);
-    return { update: true, ...entryCard(entry, "Correction requested", true) };
+    return { update: true, ...entryCard(entry, "Correction requested", { correction: true }) };
   },
 });
 

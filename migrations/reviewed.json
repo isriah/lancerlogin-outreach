@@ -6,5 +6,9 @@
   {
     "name": "0002_publication_destinations.sql",
     "sha256": "55ee37af28c8450fe4a675a8f8ac046a08a25ad4519f61cc663890f357851405"
+  },
+  {
+    "name": "0003_discord_check_in.sql",
+    "sha256": "95b0b2658ad9fed7f0aa21fd02991bfcff14acf1bbc8fefcc82a57f0e0cf3e65"
   }
 ]

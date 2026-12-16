@@ -67,7 +67,7 @@ const manifest = defineModuleManifest({
       { id: "catalog", label: "Labels and supported teams", required: true },
     ],
   },
-  jobs: [{ id: "hour-tracking.publication", interval: 300_000, label: "Outreach event publication" }],
+  jobs: [{ id: "hour-tracking.publication", interval: 300_000, label: "Outreach event publication" }, { id: "hour-tracking.check-in-posts", interval: 300_000, label: "Outreach check-in posts" }],
   discordCommands: [
     { name: "outreach-submit", type: 1, description: "Record completed Outreach participation for your linked member", options: [
       { name: "activity", description: "Pick from the list or type to search; leave everything out to fill in a form", type: 3, autocomplete: true },
@@ -81,10 +81,13 @@ const manifest = defineModuleManifest({
       { name: "date", description: "Service date in YYYY-MM-DD format", type: 3 },
     ] },
     { name: "outreach-report", type: 1, description: "Privately view your Outreach participation summary" },
+    { name: "outreach-checkin", type: 1, description: "Check in to or out of today's Outreach event" },
   ],
   discordActions: [
     { id: "log-hours", kind: "button" }, { id: "log", kind: "form" }, { id: "report", kind: "button" },
     { id: "correct", kind: "button" }, { id: "correct-entry", kind: "dropdown" }, { id: "send-correction", kind: "form" },
+    { id: "check-in", kind: "button" }, { id: "check-in-choose", kind: "dropdown" }, { id: "check-in-view", kind: "button" }, { id: "check-out", kind: "button" },
+    { id: "event-check-in", kind: "button" }, { id: "event-check-out", kind: "button" }, { id: "end-time", kind: "button" }, { id: "finish-check-in", kind: "form" }, { id: "not-there", kind: "button" },
   ],
   reportDatasets: [
     { id: "outreach.members", label: "Members - Outreach", description: "Member-level Outreach participation totals.", rowIdentity: "core.member.identity", capability: "hours.manage", fields: outreachMemberFields, filters: ["period", "roster", "labels", "outreach-labels"], groupBy: ["core.member.identity"], defaultColumns: ["core.member.name", "outreach.member.minutes", "outreach.member.entries", "outreach.member.activities"], defaultSort: { field: "core.member.name", direction: "asc" }, relationships: [{ dataset: "core.members", localField: "core.member.identity", foreignField: "core.member.identity" }] },
@@ -116,37 +119,38 @@ const manifest = defineModuleManifest({
       "hours_categories", "hours_labels", "hours_teams", "hours_activities", "hours_activity_labels", "hours_entry_settings", "hours_entries", "hours_entry_revisions",
       "hours_submission_keys", "hours_reopen_windows", "hours_correction_requests", "hours_correction_resolutions",
       "hours_publication_settings", "hours_activity_publications", "hours_publication_operations",
-      "hours_public_form_settings", "hours_public_lookup_limits",
+      "hours_public_form_settings", "hours_public_lookup_limits", "hours_check_in_settings", "hours_check_ins", "hours_check_in_posts",
     ],
     sharedFields: [],
     transientAuthority: [
       { table: "hours_publication_operations", columns: ["status", "next_attempt_at", "lease_token", "lease_expires_at"] },
     ],
   },
-  // Versions 3 to 5 are the plugin section; version 4 added member-added teams and entry timing, and version 5 the
-  // per-destination automatic publication switches. Version 2 rows come only from Core's section of backups made while
+  // Versions 3 to 6 are the plugin section; version 4 added member-added teams and entry timing, version 5 the
+  // per-destination automatic publication switches, and version 6 Discord check-in. Version 2 rows come only from Core's section of backups made while
   // Outreach was first-party.
   backup: {
-    version: 5,
+    version: 6,
     tables: [
       "hours_categories", "hours_labels", "hours_teams", "hours_activities", "hours_activity_labels", "hours_entry_settings", "hours_entries", "hours_entry_revisions",
       "hours_submission_keys", "hours_reopen_windows", "hours_correction_requests", "hours_correction_resolutions",
       "hours_publication_settings", "hours_activity_publications", "hours_publication_operations",
-      "hours_public_form_settings",
+      "hours_public_form_settings", "hours_check_in_settings", "hours_check_ins",
     ],
-    nonPortableTables: ["hours_public_lookup_limits"],
+    nonPortableTables: ["hours_public_lookup_limits", "hours_check_in_posts"],
   },
   lifecycle: {
     cleanupTargets: [
       "hours_publication_operations", "hours_activity_publications", "hours_correction_resolutions", "hours_correction_requests",
       "hours_reopen_windows", "hours_submission_keys", "hours_entry_revisions", "hours_entries", "hours_activities", "hours_teams",
       "hours_categories", "hours_publication_settings", "hours_entry_settings", "platform_module_setup_progress:hour-tracking", "platform_module_assignments:hour-tracking", "hours_activity_labels", "hours_labels",
-      "hours_public_form_settings", "hours_public_lookup_limits",
+      "hours_public_form_settings", "hours_public_lookup_limits", "hours_check_ins", "hours_check_in_posts", "hours_check_in_settings",
     ],
   },
   deletedData: [
     "Outreach labels, supported teams, and activities",
     "Member submissions, staff exceptions, integer-minute totals, and immutable entry history",
+    "Open Discord check-ins",
     "Outreach setup and assignment records",
   ],
 });
