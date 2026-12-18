@@ -4,7 +4,9 @@ import { defineApiModule, HttpError, type D1Database } from "@lancerlogin/module
 import { runOutreachActivityImport } from "./api/outreach-activity-import.ts";
 import { outreachBackupAdapter } from "./api/outreach-backup.ts";
 import { outreachCatalogRoute, outreachSetupRoute } from "./api/outreach-catalogs.ts";
-import { outreachDiscordHandlers } from "./api/outreach-discord.ts";
+import { processCheckInPosts } from "./api/outreach-check-in-posts.ts";
+import { checkInSettingsRoute, checkInStaffRoute } from "./api/outreach-check-in-routes.ts";
+import { outreachDiscordActions, outreachDiscordAutocomplete, outreachDiscordHandlers } from "./api/outreach-discord.ts";
 import { outreachEntryRoute } from "./api/outreach-entries.ts";
 import { outreachCleanupBlocker, outreachCleanupSteps } from "./api/outreach-lifecycle.ts";
 import { outreachSetupPredicates, outreachSetupStepValid } from "./api/outreach-module-setup.ts";
@@ -41,6 +43,18 @@ const api = defineApiModule({
       if (path === "/admin/hours/public-form-settings") {
         const principal = await context.requireRole(["admin"]);
         const routed = await publicFormSettingsRoute(context.db, principal.userId, context.request, await context.body());
+        return context.respond(routed.body, routed.status);
+      }
+      if (path === "/admin/hours/check-in-settings" || path === "/admin/hours/check-in-settings/channels") {
+        const principal = await context.requireRole(["admin"]);
+        if (context.request.method !== "GET") context.requireDashboardOrigin("Discord check-in settings require the dashboard origin");
+        const routed = await checkInSettingsRoute(context.db, context.services.discord, principal.userId, context.request, await context.body());
+        return context.respond(routed.body, routed.status);
+      }
+      if (/^\/admin\/hours\/check-ins(?:\/|$)/.test(path)) {
+        const principal = await context.requireRole(["admin", "operator"]);
+        if (context.request.method !== "GET") context.requireDashboardOrigin("Check-in changes require the dashboard origin");
+        const routed = await checkInStaffRoute(context.db, principal.userId, context.request, context.request.method === "POST" ? await context.body() : undefined);
         return context.respond(routed.body, routed.status);
       }
       // Automatic publication switches, their delivery status and Publish upcoming Events are Admin settings.
@@ -92,10 +106,13 @@ const api = defineApiModule({
   setup: { predicates: outreachSetupPredicates, stepValid: outreachSetupStepValid },
   jobs: {
     "hour-tracking.publication": ({ db, services }) => processOutreachPublicationOperations(db, outreachPublicationProviders(services)),
+    "hour-tracking.check-in-posts": ({ db, services }) => processCheckInPosts(db, services.discord),
   },
   reports: outreachReportHandlers,
   reportFilters: { "outreach-labels": { options: outreachLabelFilterOptions } },
   discord: outreachDiscordHandlers,
+  discordAutocomplete: outreachDiscordAutocomplete,
+  discordActions: outreachDiscordActions,
   interfaces: {
     "hour-tracking.team-support": {
       "find-teams": ({ db }, input) => findSupportedTeams(db, input),
@@ -104,7 +121,7 @@ const api = defineApiModule({
     },
   },
   // Roster members with participation history cannot be deleted; Core asks Admins to deactivate them instead.
-  rosterReferences: { label: "Outreach", columns: [{ table: "hours_entries", column: "member_id" }, { table: "hours_correction_requests", column: "requester_member_id" }] },
+  rosterReferences: { label: "Outreach", columns: [{ table: "hours_entries", column: "member_id" }, { table: "hours_correction_requests", column: "requester_member_id" }, { table: "hours_check_ins", column: "member_id" }] },
   cleanup: { steps: outreachCleanupSteps, blocker: { sql: outreachCleanupBlocker, bindings: (installationId) => [installationId] } },
   // The rows a first-party installation received at creation, now created idempotently on first enablement (and on
   // enablement after completed deletion). Existing rows, including settings kept through an earlier deletion, are unchanged.

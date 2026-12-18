@@ -7,6 +7,7 @@ import { ReportingStartDateField } from "@lancerlogin/module-sdk/dashboard";
 import { outreachPrograms } from "../shared/outreach-programs.ts";
 import { OutreachAutomaticPublicationSetting } from "./outreach-activity-publication";
 import { OutreachPublicFormSettings } from "./outreach-public-settings";
+import { OutreachCheckInSettings } from "./outreach-check-in";
 
 type Kind = "teams" | "labels";
 type Item = { id: string; name: string; archived: boolean; revision: number; number?: string; program?: string; addedByMember?: boolean };
@@ -27,7 +28,7 @@ export function OutreachSettings({ isAdmin = true, onOpenSetup }: { isAdmin?: bo
   return <section className="outreach-stack outreach-settings-tabs" aria-label="Outreach settings">
     <SettingsSectionNavigation label="Outreach settings sections" pickerLabel="Outreach section" currentHref={settingsSectionHref(path, search, tab)} navigate={navigate} sections={([...(isAdmin ? ["general"] : []), "teams", "labels"] as Array<"general" | Kind>).map(item => [settingsSectionHref(path, search, item), item === "general" ? "General" : `${item === "teams" ? "Supported teams" : "Labels"}${counts[item] === undefined ? "" : ` (${counts[item]})`}`])} />
     {notice && <p className="ui-status" data-tone={notice.tone} role={notice.tone === "error" ? "alert" : "status"}>{notice.text}</p>}
-    {tab === "general" && <div className="outreach-stack"><OutreachReportingSettings /><ReportingStartDateField moduleId="hour-tracking" /><OutreachAutomaticPublicationSetting /><OutreachPublicFormSettings />{onOpenSetup && <article className="settings-callout"><div><h2>Reopen Outreach setup</h2><p>Review one setup card at a time.</p></div><button className="ui-button" type="button" onClick={onOpenSetup}>Open Outreach setup</button></article>}</div>}
+    {tab === "general" && <div className="outreach-stack"><OutreachReportingSettings /><ReportingStartDateField moduleId="hour-tracking" /><OutreachAutomaticPublicationSetting /><OutreachCheckInSettings /><OutreachPublicFormSettings />{onOpenSetup && <article className="settings-callout"><div><h2>Reopen Outreach setup</h2><p>Review one setup card at a time.</p></div><button className="ui-button" type="button" onClick={onOpenSetup}>Open Outreach setup</button></article>}</div>}
     {tab !== "general" && <Catalog key={tab} kind={tab} onChanged={refreshCounts} setNotice={setNotice} />}
   </section>;
 }

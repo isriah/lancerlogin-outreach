@@ -361,7 +361,7 @@ test("backups round-trip both switches, and older sections set them from the sin
   const exported = Object.fromEntries(Object.entries(outreachBackupTables).map(([table, columns]) => [table, db.raw.prepare(`SELECT ${columns.join(",")} FROM ${table} ORDER BY rowid`).all().map((row) => ({ ...row }))]));
   assert.deepEqual(exported.hours_publication_settings.map((row) => [row.automatic, row.google_calendar_automatic, row.discord_automatic]), [[1, 0, 1]]);
   outreachBackupAdapter.validate(structuredClone(exported));
-  assert.equal(outreachBackupAdapter.version, 5);
+  assert.equal(outreachBackupAdapter.version, 7);
   const restored = d1(applyPluginMigrations(coreBaselineDatabase()));
   restored.raw.exec("INSERT INTO installations(id) VALUES ('primary'); INSERT INTO users VALUES ('admin'); INSERT INTO members(id,installation_id,external_id,first_name,last_name) VALUES ('member-a','primary','TEST-A','Test Student','A'),('member-b','primary','TEST-B','Test Student','B')");
   for (const [table, rows] of Object.entries(outreachBackupAdapter.neutralize(structuredClone(exported), {}))) for (const row of rows) restored.raw.prepare(`INSERT INTO ${table}(${Object.keys(row).join(",")}) VALUES (${Object.keys(row).map(() => "?").join(",")})`).run(...Object.values(row));

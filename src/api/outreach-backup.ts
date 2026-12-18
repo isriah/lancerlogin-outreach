@@ -1,4 +1,6 @@
-// Outreach's portable backup section. Plugin sections use module backup version 5; version 4 sections, from before each
+// Outreach's portable backup section. Plugin sections use module backup version 7; version 6 sections, from before a
+// correction request carried the change it asks for, hold written requests only; version 5 sections, from before Discord
+// check-in, have no check-ins and leave it turned off; version 4 sections, from before each
 // publication destination had its own automatic switch, set both switches from the single one. Version 3 sections, from before
 // supported teams recorded member additions and entries recorded their timing, also gain those columns' defaults. Backups made while Outreach was
 // first-party (entire-installation schema 25 through 43) carried these tables in Core's section as module backup version 2;
@@ -22,12 +24,14 @@ export const outreachBackupTables = {
   hours_entry_revisions: ["installation_id", "entry_id", "revision", "member_id", "activity_id", "action", "reason", "actor_user_id", "snapshot_json", "created_at"],
   hours_submission_keys: ["installation_id", "channel", "key_hash", "fingerprint", "entry_id", "receipt_json", "created_at"],
   hours_reopen_windows: ["installation_id", "id", "activity_id", "starts_ms", "expires_ms", "reason", "revoked", "revision", "actor_user_id", "created_at", "updated_at"],
-  hours_correction_requests: ["installation_id", "id", "channel", "attribution", "requester_member_id", "entry_id", "claimed_service_date", "message", "key_hash", "fingerprint", "status", "revision", "created_at", "resolved_at", "activity_id"],
+  hours_correction_requests: ["installation_id", "id", "channel", "attribution", "requester_member_id", "entry_id", "claimed_service_date", "message", "key_hash", "fingerprint", "status", "revision", "created_at", "resolved_at", "activity_id", "kind", "proposed_start_local", "proposed_end_local", "proposed_duration_minutes", "member_note"],
   hours_correction_resolutions: ["installation_id", "request_id", "action", "note", "actor_user_id", "entry_id", "entry_revision", "created_at"],
   hours_publication_settings: ["installation_id", "automatic", "revision", "created_at", "updated_at", "google_calendar_automatic", "discord_automatic"],
   hours_activity_publications: ["installation_id", "activity_id", "time_zone", "start_local", "end_local", "start_occurrence", "end_occurrence", "start_ms", "end_ms", "google_calendar", "discord", "status", "revision", "actor_user_id", "reviewed_by_user_id", "reviewed_at", "created_at", "updated_at"],
   hours_publication_operations: ["installation_id", "activity_id", "publication_revision", "provider", "status", "attempts", "next_attempt_at", "external_id", "last_error", "lease_token", "lease_expires_at", "created_at", "updated_at", "action", "event_snapshot_json"],
   hours_public_form_settings: ["installation_id", "member_validation", "revision", "updated_at"],
+  hours_check_in_settings: ["installation_id", "enabled", "post_events", "channel_id", "channel_name", "revision", "updated_at"],
+  hours_check_ins: ["installation_id", "id", "member_id", "activity_id", "service_date", "checked_in_ms", "created_at"],
 } as const satisfies Record<string, readonly string[]>;
 type Table = keyof typeof outreachBackupTables;
 const tableNames = Object.keys(outreachBackupTables) as Table[];
@@ -39,13 +43,16 @@ const firstCoreSchema: Readonly<Record<Table, number>> = {
   hours_activity_publications: 27, hours_publication_operations: 27,
   hours_labels: 29, hours_activity_labels: 29, hours_publication_settings: 29,
   hours_public_form_settings: 33,
+  // Added in plugin backup version 6, so never in Core's section.
+  hours_check_in_settings: Number.POSITIVE_INFINITY, hours_check_ins: Number.POSITIVE_INFINITY,
 };
 
 /** Columns a Core-section table carried at a historical backup schema. */
 function coreSectionColumns(table: Table, schema: number): readonly string[] {
   const columns: readonly string[] = outreachBackupTables[table];
   if (table === "hours_publication_operations" && schema < 36) return columns.slice(0, schema < 29 ? -2 : -1);
-  if (table === "hours_correction_requests" && schema < 33) return columns.slice(0, -1);
+  // The last five columns were added in plugin backup version 7; the activity before them came with schema 33.
+  if (table === "hours_correction_requests") return columns.slice(0, schema < 33 ? -6 : -5);
   if (table === "hours_activities" && schema < 29) return columns.slice(0, -4);
   // Added in plugin backup version 4, after Outreach left Core.
   if (table === "hours_teams" || table === "hours_entries") return columns.slice(0, -1);
@@ -89,7 +96,7 @@ function normalizeCoreSection(input: ModuleBackupTables, source: ModuleBackupSou
     tables.hours_labels = tables.hours_categories!.map((row) => ({ installation_id: row.installation_id, id: row.id, name: row.name, archived: row.archived, revision: row.revision, created_by: null, created_at: row.created_at, updated_at: row.updated_at }));
     tables.hours_activity_labels = tables.hours_activities!.map((row) => ({ installation_id: row.installation_id, activity_id: row.id, label_id: row.category_id, created_by: null, created_at: row.created_at }));
   }
-  return version4Defaults(version3Defaults(tables));
+  return version6Defaults(version4Defaults(version3Defaults(tables)));
 }
 
 /** Version 3 rows predate member-added teams and duration-only entries: every team was Staff-added, every entry had clock times. */
@@ -104,7 +111,29 @@ function version4Defaults(tables: ModuleBackupTables): Tables {
   return { ...tables, hours_publication_settings: rows.map((row) => ({ ...row, google_calendar_automatic: row.automatic, discord_automatic: row.automatic })) } as Tables;
 }
 
+/** Version 5 rows predate Discord check-in: nobody was checked in, and it was not turned on. */
+const version5Defaults = (tables: ModuleBackupTables): Tables => ({ ...tables, hours_check_in_settings: [], hours_check_ins: [] }) as Tables;
+
+/** Version 6 rows predate proposals: every correction request was a written message. */
+const version6Defaults = (tables: ModuleBackupTables): Tables => ({ ...tables, hours_correction_requests: (Array.isArray(tables.hours_correction_requests) ? tables.hours_correction_requests as Row[] : []).map((row) => ({ ...row, kind: "message", proposed_start_local: null, proposed_end_local: null, proposed_duration_minutes: null, member_note: null })) }) as Tables;
+
+const proposedTime = (value: unknown) => value === null || typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+/** What migration 0004's columns and the request route allow: a message carries no proposal, a removal no times. */
+function validProposal(row: Readonly<Row>) {
+  const minutes = row.proposed_duration_minutes; const times = row.proposed_start_local !== null || row.proposed_end_local !== null;
+  if (!["message", "change", "remove", "add"].includes(String(row.kind)) || !proposedTime(row.proposed_start_local) || !proposedTime(row.proposed_end_local)) return false;
+  if (minutes !== null && (!Number.isSafeInteger(minutes) || Number(minutes) < 1 || Number(minutes) > 1440)) return false;
+  if (row.member_note !== null && (typeof row.member_note !== "string" || !row.member_note || row.member_note.length > 4000)) return false;
+  if ((row.proposed_start_local === null) !== (row.proposed_end_local === null)) return false;
+  if (row.kind === "message" || row.kind === "remove") return !times && minutes === null && (row.kind === "remove" || row.member_note === null);
+  return minutes !== null && (row.kind === "change" || times);
+}
+
 function validate(tables: ModuleBackupTables) {
+  if ((tables.hours_correction_requests ?? []).some((row) => !validProposal(row))) throw new HttpError(400, "Backup correction requests are invalid");
+  const checkIn = tables.hours_check_in_settings ?? [];
+  if (checkIn.length > 1 || checkIn.some((row) => [row.enabled, row.post_events].some((value) => value !== 0 && value !== 1) || row.channel_id !== null && !/^\d{10,24}$/.test(String(row.channel_id)) || row.post_events === 1 && row.channel_id === null || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0 || !validTimestamp(row.updated_at))) throw new HttpError(400, "Backup Discord check-in settings are invalid");
+  if ((tables.hours_check_ins ?? []).some((row) => !Number.isSafeInteger(row.checked_in_ms) || Number(row.checked_in_ms) <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(String(row.service_date)) || !validTimestamp(row.created_at))) throw new HttpError(400, "Backup Discord check-ins are invalid");
   const settings = tables.hours_public_form_settings ?? [];
   if (settings.length > 1 || settings.some((row) => !["off", "validity", "name"].includes(String(row.member_validation)) || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0 || Number(row.revision) >= Number.MAX_SAFE_INTEGER || !validTimestamp(row.updated_at))) throw new HttpError(400, "Backup public form privacy settings are invalid");
   if ((tables.hours_teams ?? []).some((row) => row.added_by_member !== 0 && row.added_by_member !== 1)) throw new HttpError(400, "Backup supported team sources are invalid");
@@ -123,17 +152,19 @@ function validate(tables: ModuleBackupTables) {
 const pending = (row: Readonly<Row>) => ["pending", "processing"].includes(String(row.status));
 
 export const outreachBackupAdapter: ModuleBackupAdapter = {
-  version: 5,
+  version: 7,
   tables: outreachBackupTables,
   normalize(tables, fromVersion, source) {
     // Version 2 rows exist only in Core's section of historical backups; plugin sections start at version 3.
     if (source.coreSection && fromVersion === 2) return normalizeCoreSection(tables, source);
-    if (!source.coreSection && fromVersion === 3) return version4Defaults(version3Defaults(tables));
-    if (!source.coreSection && fromVersion === 4) return version4Defaults(tables);
+    if (!source.coreSection && fromVersion === 3) return version6Defaults(version5Defaults(version4Defaults(version3Defaults(tables))));
+    if (!source.coreSection && fromVersion === 4) return version6Defaults(version5Defaults(version4Defaults(tables)));
+    if (!source.coreSection && fromVersion === 5) return version6Defaults(version5Defaults(tables));
+    if (!source.coreSection && fromVersion === 6) return version6Defaults(tables);
     throw new HttpError(400, `Backup data for Outreach Participation uses module backup version ${fromVersion}, which this plugin cannot upgrade`);
   },
   validate,
-  /** Provider work never resumes from a backup: pending and leased publication operations wait for an explicit retry. */
-  neutralize: (tables) => ({ ...tables, hours_publication_operations: (tables.hours_publication_operations ?? []).map((row) => pending(row) ? { ...row, status: "failed", next_attempt_at: null, last_error: "Restore requires explicit publication retry", lease_token: null, lease_expires_at: null } : row) }),
+  /** Provider work never resumes from a backup: the event-day channel post is off until an Admin turns it on again, and pending and leased publication operations wait for an explicit retry. */
+  neutralize: (tables) => ({ ...tables, hours_check_in_settings: (tables.hours_check_in_settings ?? []).map((row) => ({ ...row, post_events: 0 })), hours_publication_operations: (tables.hours_publication_operations ?? []).map((row) => pending(row) ? { ...row, status: "failed", next_attempt_at: null, last_error: "Restore requires explicit publication retry", lease_token: null, lease_expires_at: null } : row) }),
   pausedOperations: (tables) => (tables.hours_publication_operations ?? []).filter(pending).length,
 };

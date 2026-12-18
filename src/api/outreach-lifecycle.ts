@@ -21,6 +21,10 @@ export const outreachCleanupSteps: readonly CleanupStep[] = [
   { kind: "delete", table: "hours_labels" },
   { kind: "delete", table: "hours_public_form_settings" },
   { kind: "delete", table: "hours_public_lookup_limits" },
+  // Open check-ins already went with their activities, whose deletion cascades to them.
+  { kind: "delete", table: "hours_check_ins" },
+  { kind: "delete", table: "hours_check_in_posts" },
+  { kind: "delete", table: "hours_check_in_settings" },
 ];
 
 /** Leased Outreach publication work that must drain before deletion. Binds the installation once. */

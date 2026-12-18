@@ -1,5 +1,7 @@
+import { displayDate, shortDate } from "./outreach-discord-time.ts";
+
 // The private /outreach-report reply: a linked member's counted Outreach participation, since Outreach's reporting start
-// date and all time, by activity type, with their most recent entries. Pure, so tests can render it without a database.
+// date and all time, by activity type, with their most recent entries, as a Discord card. Pure, so tests can render it without a database.
 // Task notes are never part of it. Activity titles are member- and Staff-entered text, so Discord markdown and mention
 // characters are removed from them as Core does in its Discord reports; Core sends every module reply privately with
 // mentions disabled.
@@ -31,16 +33,13 @@ export type OutreachReportInput = {
 export const outreachReportModeLabels: Readonly<Record<OutreachReportMode, string>> = Object.freeze({ event: "Event", team: "Team Support", task: "Other Service" });
 const modeOrder: readonly OutreachReportMode[] = ["event", "team", "task"];
 
-/** Discord's message limit is 2,000 characters; entry lines stop here, as Core's attendance report does. */
-export const outreachReportLengthGuard = 1850;
 export const outreachReportUnlinked = "Your Discord account is not linked to exactly one active LancerLogin roster member. Use /pair with your member ID, or ask an Operator to check your roster link.";
-const hint = "Use /outreach-submit to record participation or /outreach-correction to ask Staff to review an entry.";
 
 /** As the dashboard shows hours: total minutes / 60 with two decimals. */
 export const outreachReportHours = (minutes: number) => `${(minutes / 60).toFixed(2)} hours`;
 const count = (value: number, singular: string, plural: string) => `${value} ${value === 1 ? singular : plural}`;
 /** Activity titles without Discord markdown, mention or line-break characters, as Core's discordReportText removes them. */
-export const outreachReportText = (value: string, limit: number) => value.replace(/[\r\n\t]+/g, " ").replace(/[\\`*_~|<>@]/g, "").replace(/\s+/g, " ").trim().slice(0, limit);
+export const outreachReportText = (value: string, limit: number) => value.replace(/[\r\n\t]+/g, " ").replace(/[\\`*_~|<>@[\]]/g, "").replace(/\s+/g, " ").trim().slice(0, limit);
 
 type Sums = { entries: number; activities: number; minutes: number };
 const sums = (rows: readonly OutreachReportTotals[], period: boolean): Sums & { byMode: Array<Sums & { mode: OutreachReportMode }> } => {
@@ -60,24 +59,20 @@ const headline = (prefix: string, value: Sums, main: boolean) => {
 const modeLines = (value: ReturnType<typeof sums>) => value.byMode.filter((item) => item.activities > 0)
   .map((item) => `\n• ${outreachReportModeLabels[item.mode]}: ${outreachReportHours(item.minutes)} (${count(item.activities, "activity", "activities")})`).join("");
 
-export function outreachDiscordReport(input: OutreachReportInput): string {
-  const allTime = sums(input.totals, false);
-  let content = "**Your Outreach participation**\n";
+export function outreachDiscordReport(input: OutreachReportInput): { title: string; description: string; fields: { name: string; value: string }[]; footer?: string } {
+  const allTime = sums(input.totals, false); let description: string;
   if (input.startsOn) {
-    const period = sums(input.totals, true);
-    content += period.entries ? headline(`Since ${input.startsOn} (Outreach reporting start date)`, period, true) + modeLines(period) : `No counted Outreach participation since ${input.startsOn}.`;
-    if (allTime.entries) content += `\n${headline("All time", allTime, false)}`;
+    const period = sums(input.totals, true); const since = displayDate(input.startsOn);
+    description = period.entries ? headline(`Since ${since}`, period, true) + modeLines(period) : `No counted Outreach participation since ${since}.`;
+    if (allTime.entries) description += `\n${headline("All time", allTime, false)}`;
   } else {
-    content += allTime.entries ? headline("All time", allTime, true) + modeLines(allTime) : "No counted Outreach participation yet.";
+    description = allTime.entries ? headline("All time", allTime, true) + modeLines(allTime) : "No counted Outreach participation yet.";
   }
-  const footer = `${input.openCorrections > 0 ? `\nOpen correction requests: ${input.openCorrections}. Totals change only after Staff review.` : ""}\n${hint}`;
-  if (input.recent.length) {
-    content += "\n\n**Recent participation**";
-    for (const entry of input.recent) {
-      const line = `\n• ${entry.serviceDate} - ${outreachReportText(entry.title, 150) || outreachReportModeLabels[entry.mode]} - ${outreachReportHours(entry.durationMinutes)} (receipt \`${entry.id}\`)`;
-      if ((content + line + footer).length > outreachReportLengthGuard) { content += "\nMore entries omitted to fit Discord."; break; }
-      content += line;
-    }
-  }
-  return content + (input.recent.length ? "" : "\n") + footer;
+  // Five entries with titles cut to 150 characters stay under the 1,024 a card field holds.
+  const newest = input.recent[0]?.serviceDate ?? "";
+  const recent = input.recent.slice(0, 5).map((entry) => `${outreachReportText(entry.title, 150) || outreachReportModeLabels[entry.mode]} · ${shortDate(entry.serviceDate, newest)} · ${outreachReportHours(entry.durationMinutes)}`).join("\n");
+  return {
+    title: "Your outreach hours", description, fields: recent ? [{ name: "Recent", value: recent }] : [],
+    ...(input.openCorrections > 0 ? { footer: `${count(input.openCorrections, "correction", "corrections")} waiting for Staff review` } : {}),
+  };
 }
