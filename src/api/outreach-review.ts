@@ -2,7 +2,7 @@ import { addCalendarDays, instantToCivil } from "@lancerlogin/module-sdk";
 import { outreachReportingState } from "../shared/outreach-reporting.ts";
 import type { D1Database } from "@lancerlogin/module-sdk/api";
 import { HttpError } from "@lancerlogin/module-sdk/api";
-import { outreachDurationMinutes, resolveOutreachTiming, revisedOutreachTiming, submitOutreachEntry } from "./outreach-entries.ts";
+import { outreachDurationMinutes, outreachEntryRoute, resolveOutreachTiming, revisedOutreachTiming, submitOutreachEntry } from "./outreach-entries.ts";
 import { displayTime } from "../shared/outreach-discord-time.ts";
 import { outreachReportHours } from "../shared/outreach-discord-report.ts";
 
@@ -45,7 +45,8 @@ const correctionEntryColumns = "id,member_id AS memberId,activity_id AS activity
  * A member's correction request. `kind` says what it asks for; without one it is a written message, as every request was
  * before. A change, removal or addition carries the new times themselves, so Staff can apply it as sent. On the public
  * form the member names the activity, and the request attaches to their one counted entry there; with none, a change
- * becomes an addition.
+ * becomes an addition. That form's member ID is only typed, so its answer never depends on whether the member has an entry
+ * or on what the entry holds: a request that fits no entry is kept for Staff to place or reject.
  */
 export async function requestOutreachCorrection(db: D1Database, context: OutreachCorrectionContext, inputValue: unknown, now = Date.now()): Promise<RouteResult> {
   if (!Number.isSafeInteger(now) || !Number.isFinite(new Date(now).getTime()) || !object(inputValue)) throw new HttpError(400, "Provide an Outreach correction request");
@@ -79,27 +80,29 @@ export async function requestOutreachCorrection(db: D1Database, context: Outreac
   if (activity && serviceDate && activity.serviceDate !== serviceDate) throw new HttpError(400, "Entry date must match the selected dated activity");
   if (entry && activityId && entry.activityId !== activityId) throw new HttpError(400, "Receipt and activity do not match");
   // Without a receipt, a change or removal is for the member's one counted entry on the activity they named.
+  const quiet = context.channel === "public" && !receiptId; const byTotal = inputValue.durationMinutes !== undefined;
   if (!entry && activity && (kind === "change" || kind === "remove")) {
     const own = (await db.prepare(`SELECT ${correctionEntryColumns} FROM hours_entries WHERE installation_id=? AND member_id=? AND activity_id=? AND status='counted' ORDER BY id LIMIT 2`).bind(installationId, member.id, activity.id).all<CorrectionEntry>()).results ?? [];
-    if (own.length === 1) entry = own[0]!;
-    else if (!own.length && kind === "change") kind = "add";
-    else if (!own.length) throw new HttpError(400, "There is no counted entry to remove for that activity");
+    // Quietly, an entry is attached only when the request fits how it is recorded; otherwise Staff place it.
+    if (own.length === 1 && (!quiet || kind === "remove" || (own[0]!.timing === "duration") === byTotal)) entry = own[0]!;
+    else if (!own.length && kind === "change" && !(quiet && byTotal)) kind = "add";
+    else if (!own.length && !quiet) throw new HttpError(400, "There is no counted entry to remove for that activity");
   }
   if (kind === "add" && receiptId) throw new HttpError(400, "A missing entry has no receipt; choose its activity");
-  if (kind === "remove" && !entry) throw new HttpError(400, "Choose the entry to remove");
+  if (kind === "remove" && !entry && !quiet) throw new HttpError(400, "Choose the entry to remove");
   if (entry && kind !== "message" && entry.status !== "counted") throw new HttpError(400, "That entry is no longer counted");
   let proposedStart: string | null = null; let proposedEnd: string | null = null; let proposedMinutes: number | null = null;
   if (kind === "change" || kind === "add") {
     const day = entry?.serviceDate ?? activity?.serviceDate; if (!day) throw new HttpError(400, "Provide the selected Outreach activity");
-    if (entry?.timing === "duration") {
-      if (inputValue.startLocal !== undefined || inputValue.endLocal !== undefined) throw new HttpError(400, "This entry records a duration only; enter its new total");
+    if (quiet ? byTotal : entry?.timing === "duration") {
+      if (inputValue.startLocal !== undefined || inputValue.endLocal !== undefined) throw new HttpError(400, quiet ? "Enter start and end times, or a new total, not both" : "This entry records a duration only; enter its new total");
       proposedMinutes = outreachDurationMinutes(inputValue.durationMinutes);
-      if (proposedMinutes === Number(entry.durationMinutes)) throw new HttpError(400, "That is the entry's current total");
+      if (!quiet && proposedMinutes === Number(entry!.durationMinutes)) throw new HttpError(400, "That is the entry's current total");
     } else {
-      if (inputValue.durationMinutes !== undefined) throw new HttpError(400, "Enter start and end times for this correction");
+      if (byTotal) throw new HttpError(400, "Enter start and end times for this correction");
       const timing = resolveOutreachTiming({ startLocal: inputValue.startLocal, endLocal: inputValue.endLocal }, day, timeZone, now);
       proposedStart = timing.startLocal; proposedEnd = timing.endLocal; proposedMinutes = timing.durationMinutes;
-      if (entry && entry.startLocal === proposedStart && entry.endLocal === proposedEnd) throw new HttpError(400, "Those are the entry's current times");
+      if (!quiet && entry && entry.startLocal === proposedStart && entry.endLocal === proposedEnd) throw new HttpError(400, "Those are the entry's current times");
     }
   } else if (inputValue.startLocal !== undefined || inputValue.endLocal !== undefined || inputValue.durationMinutes !== undefined) throw new HttpError(400, "Provide only supported correction fields");
   // Readers that know only the message, such as an older dashboard, still see what was asked.
@@ -200,26 +203,33 @@ const entrySnapshotSql = `json_object('id',id,'member_id',member_id,'activity_id
 export const noResolutionNote = "No note";
 
 /**
- * Approve a request for a missing entry: record the entry as Staff, then resolve the request against it. The entry's key
- * is the request's, so a retry after a failed second step finds the same entry instead of adding another.
+ * Approve a request for a missing entry: record the entry as Staff, then resolve the request against it. The entry is found
+ * again by the request's own key, whoever retries and whatever note they give, so a retry after a failed second step
+ * resolves against the same entry. If the request was resolved by someone else in between, the entry this call added is
+ * voided, so a rejected request never leaves hours counted.
  */
 async function applyMissingEntry(db: D1Database, actor: string, request: Row, note: string, requestRevision: number, now: number): Promise<RouteResult> {
   const requestId = String(request.id); const nowText = new Date(now).toISOString();
   const activity = request.activity_id ? await db.prepare("SELECT service_date AS serviceDate FROM hours_activities WHERE installation_id=? AND id=?").bind(installationId, request.activity_id).first<{ serviceDate: string }>() : null;
   const settings = await db.prepare("SELECT time_zone AS timeZone FROM organization_settings WHERE installation_id=?").bind(installationId).first<{ timeZone: string }>();
   if (!activity || !settings || !request.proposed_start_local || !request.proposed_end_local) throw new HttpError(409, "This request no longer names an entry to add; reject it or record the entry by hand");
-  const created = await submitOutreachEntry(db, { channel: "staff", actor }, {
+  const idempotencyKey = `correction-add:${requestId}`;
+  const earlier = await db.prepare("SELECT k.entry_id AS entryId FROM hours_submission_keys k JOIN hours_entries e ON e.installation_id=k.installation_id AND e.id=k.entry_id WHERE k.installation_id=? AND k.channel='staff' AND k.key_hash=? AND e.status='counted' AND e.revision=0").bind(installationId, await sha256(idempotencyKey)).first<{ entryId: string }>();
+  const created = earlier ? null : await submitOutreachEntry(db, { channel: "staff", actor }, {
     memberId: request.requester_member_id, activityId: request.activity_id, serviceDate: activity.serviceDate, startLocal: request.proposed_start_local, endLocal: request.proposed_end_local,
-    taskNotes: request.member_note ?? "", idempotencyKey: `correction-add:${requestId}`, expectedTimeZone: settings.timeZone, staffReason: note || "Approved correction request",
+    taskNotes: request.member_note ?? "", idempotencyKey, expectedTimeZone: settings.timeZone, staffReason: "Approved correction request",
   }, now);
-  const entryId = String((created.body as { id?: unknown }).id ?? "");
+  const entryId = earlier?.entryId ?? String((created!.body as { id?: unknown }).id ?? "");
   if (!entryId) throw new HttpError(409, "The added entry could not be confirmed; retry");
   const results = await db.batch([
     db.prepare("UPDATE hours_correction_requests SET status='resolved',revision=1,resolved_at=? WHERE installation_id=? AND id=? AND revision=? AND status='open'").bind(nowText, installationId, requestId, requestRevision),
     db.prepare("INSERT INTO hours_correction_resolutions(installation_id,request_id,action,note,actor_user_id,entry_id,entry_revision,created_at) SELECT ?,?,'corrected',?,?,?,0,? WHERE changes()=1").bind(installationId, requestId, note || noResolutionNote, actor, entryId, nowText),
     db.prepare("INSERT INTO audit_log(id,installation_id,actor_user_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,?,?,'outreach.correction_resolved','outreach_correction',?,?,? WHERE EXISTS(SELECT 1 FROM hours_correction_resolutions WHERE installation_id=? AND request_id=? AND entry_id=?)").bind(crypto.randomUUID(), installationId, actor, requestId, JSON.stringify({ action: "applied", entryId, entryRevision: 0 }), nowText, installationId, requestId, entryId),
   ]);
-  if (results.some((result) => result.meta?.changes !== 1)) throw new HttpError(409, "Correction request changed; reload before resolving");
+  if (results.some((result) => result.meta?.changes !== 1)) {
+    const undone = await outreachEntryRoute(db, actor, new Request(`https://outreach.invalid/admin/hours/entries/${encodeURIComponent(entryId)}`, { method: "PATCH" }), { revision: 0, action: "voided", reason: "The correction request was resolved before this entry could be added" }, now).then(() => true, () => false);
+    throw new HttpError(409, undone ? "Correction request changed; reload before resolving" : "Correction request changed after its entry was added; void that entry in the activity if it should not count");
+  }
   return { status: 200, body: { id: requestId, status: "resolved", revision: 1, action: "applied", entryId, entryRevision: 0, resolvedAt: nowText } };
 }
 

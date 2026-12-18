@@ -252,3 +252,19 @@ test("an entry that isn't listed is requested as a new entry on its activity", a
   assert.match(await act(db, "send-missing", { picks: { activity: ["future"] }, fields: { start: "9 AM", end: "12 PM" } }), /valid Outreach activity/);
   assert.equal(corrections(db).length, 1);
 });
+
+test("a duration-only entry's form is filled with a total that means the same minutes", async () => {
+  const db = linkedDatabase();
+  db.raw.prepare("INSERT INTO hours_activities(installation_id,id,category_id,mode,service_date,title,archived,created_at,updated_at) VALUES ('primary','flyers','other-service','task','2026-11-19','Test Flyer Design',0,'2026-01-01','2026-01-01')").run();
+  const { outreachPublicRoute } = await import("../src/api/outreach-public.ts"); const origin = "https://dashboard.example.test";
+  const receipt = (await outreachPublicRoute(db, new Request("https://api.example.test/public/hours/entries", { method: "POST", headers: { origin } }), origin, { kind: "other", memberExternalId: "TEST-A", serviceDate: "2026-11-19", durationMinutes: 25, taskNotes: "Synthetic flyer design", idempotencyKey: "synthetic-duration-key-1", expectedTimeZone: "America/New_York" }, now)).body;
+  const opened = await act(db, "correct", { state: receipt.id });
+  assert.deepEqual(opened.form.fields.map((item) => item.id), ["change", "hours", "note"]);
+  assert.equal(field(opened, "change").choices[0].label, "Change the total");
+  // Sent back untouched, the total is the entry's own 25 minutes, not a rounded 24.
+  assert.equal(await act(db, "send-correction", { state: receipt.id, picks: { change: ["change"] }, fields: { hours: field(opened, "hours").value } }), "That is the entry's current total");
+  const sent = await act(db, "send-correction", { state: receipt.id, picks: { change: ["change"] }, fields: { hours: "1.5" } });
+  assert.deepEqual(sent.card.fields.at(-1), { name: "Requested", value: "1.50 hours" });
+  assert.equal(corrections(db)[0].minutes, 90);
+  assert.match(await act(db, "send-correction", { state: receipt.id, picks: { change: ["change"] }, fields: { hours: "lots" } }), /in hours/);
+});

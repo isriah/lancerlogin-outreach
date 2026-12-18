@@ -145,8 +145,8 @@ const entryGone = "That entry is no longer counted or isn't yours. Run /outreach
 
 const timeHelp = "Write each time with AM or PM, such as 9:00 AM or 2:30 PM. A 24-hour time such as 14:30 works too.";
 const noteField = { id: "note", kind: "text" as const, label: "Note for Staff", description: "Optional.", long: true, required: false, maximum: 4000 };
-/** "2.5" for 150 minutes: what a member types for a duration-only entry. */
-const hoursTyped = (minutes: number) => String(Math.round(minutes / 6) / 10);
+/** "2.5" for 150 minutes: what a member types for a duration-only entry. Four decimals turn back into the same whole minutes. */
+const hoursTyped = (minutes: number) => String(Number((minutes / 60).toFixed(4)));
 
 /**
  * The correction form for one of the member's own entries. It asks for the change itself, with the entry's current times

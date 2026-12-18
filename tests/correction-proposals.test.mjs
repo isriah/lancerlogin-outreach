@@ -6,7 +6,7 @@ import "./helpers/sdk.mjs";
 import { outreachDatabase } from "./helpers/d1.mjs";
 
 const { outreachPublicRoute } = await import("../src/api/outreach-public.ts");
-const { outreachEntryRoute } = await import("../src/api/outreach-entries.ts");
+const { outreachEntryRoute, submitOutreachEntry } = await import("../src/api/outreach-entries.ts");
 const { outreachReviewRoute, requestOutreachCorrection, noResolutionNote } = await import("../src/api/outreach-review.ts");
 const { outreachBackupAdapter, outreachBackupTables } = await import("../src/api/outreach-backup.ts");
 
@@ -137,9 +137,6 @@ test("on the public form the activity finds the member's entry; with none, a cha
   assert.equal((await send({ activityId: "night", kind: "change", startLocal: "09:00", endLocal: "10:00", note: "Never logged it." })).status, 202);
   const items = await open(db);
   assert.deepEqual(items.map((item) => [item.kind, item.entryId, item.activityId, item.proposedDurationMinutes, item.memberNote]).sort(), [["add", null, "night", 60, "Never logged it."], ["change", first.id, "drive", 180, null]]);
-  // Nothing to remove is said so, and the public reply never includes entry details.
-  const nothing = await send({ activityId: "night", kind: "remove" });
-  assert.equal(nothing.status, 400);
   const reply = await send({ activityId: "drive", kind: "remove" });
   assert.deepEqual(Object.keys(reply.body).sort(), ["createdAt", "reference", "status"]);
   // With two entries on one activity the request is kept for Staff to place, and cannot be applied until they do.
@@ -172,4 +169,41 @@ test("backups carry proposals, and older sections restore as written requests", 
   for (const from of [3, 4, 5]) assert.ok(outreachBackupAdapter.normalize(structuredClone(version6), from, source).hours_correction_requests.every((row) => row.kind === "message"), `version ${from}`);
   const bad = (change) => { const tables = structuredClone(exported); Object.assign(tables.hours_correction_requests[0], change); assert.throws(() => outreachBackupAdapter.validate(tables), /correction requests are invalid/, JSON.stringify(change)); };
   bad({ kind: "rename" }); bad({ proposed_start_local: "25:00" }); bad({ proposed_end_local: null }); bad({ proposed_duration_minutes: 0 }); bad({ member_note: "" }); bad({ kind: "message" }); bad({ kind: "remove" });
+});
+
+test("the public form answers the same whether or not the member has an entry, and whatever it holds", async () => {
+  // The member ID on that form is only typed, so an answer that depended on the entry would tell anyone about it.
+  const db = database(); await logged(db, "drive", "2026-11-18", "13:00", "15:00");
+  const send = (input) => publicPost(db, "corrections", { memberExternalId: "TEST-A", idempotencyKey: key(), ...input });
+  for (const activityId of ["drive", "night"]) {
+    for (const input of [{ kind: "remove" }, { kind: "change", startLocal: "13:00", endLocal: "15:00" }, { kind: "change", startLocal: "09:00", endLocal: "10:00" }, { kind: "change", durationMinutes: 120 }]) {
+      const reply = await send({ activityId, ...input });
+      assert.deepEqual([reply.status, Object.keys(reply.body).sort()], [202, ["createdAt", "reference", "status"]], `${activityId} ${JSON.stringify(input)}`);
+    }
+  }
+  const rows = db.raw.prepare("SELECT activity_id AS activity,kind,entry_id IS NOT NULL AS placed,proposed_duration_minutes AS minutes FROM hours_correction_requests ORDER BY rowid").all().map((row) => ({ ...row }));
+  assert.deepEqual(rows, [
+    { activity: "drive", kind: "remove", placed: 1, minutes: null }, { activity: "drive", kind: "change", placed: 1, minutes: 120 }, { activity: "drive", kind: "change", placed: 1, minutes: 60 },
+    // A total does not fit an entry recorded with times, so Staff place it.
+    { activity: "drive", kind: "change", placed: 0, minutes: 120 },
+    { activity: "night", kind: "remove", placed: 0, minutes: null }, { activity: "night", kind: "add", placed: 0, minutes: 120 }, { activity: "night", kind: "add", placed: 0, minutes: 60 }, { activity: "night", kind: "change", placed: 0, minutes: 120 },
+  ]);
+  outreachBackupAdapter.validate(Object.fromEntries(Object.entries(outreachBackupTables).map(([table, columns]) => [table, db.raw.prepare(`SELECT ${columns.join(",")} FROM ${table}`).all().map((row) => ({ ...row }))])));
+  // A removal that found no entry cannot be applied; Staff reject it or place it.
+  const unplaced = (await open(db)).find((item) => item.kind === "remove" && item.entryId === null);
+  await assert.rejects(resolve(db, unplaced.id, { action: "applied", requestRevision: 0, entryRevision: 0 }), (error) => error.status === 409);
+  // A linked Discord account is told plainly, because it is the member's own.
+  await assert.rejects(discord(db, { kind: "remove", activityId: "night" }), (error) => error.status === 400 && /no counted entry/.test(error.message));
+});
+
+test("approving a missing entry again after its entry was added resolves against that entry, whoever retries", async () => {
+  const db = database(); db.raw.prepare("INSERT INTO users VALUES ('operator')").run();
+  await discord(db, { kind: "add", activityId: "drive", startLocal: "09:00", endLocal: "12:00" });
+  const [item] = await open(db);
+  // As if an earlier approval added the entry and then failed before resolving the request.
+  const first = await submitOutreachEntry(db, { channel: "staff", actor: "admin" }, { memberId: "member-a", activityId: "drive", serviceDate: "2026-11-18", startLocal: "09:00", endLocal: "12:00", taskNotes: "", idempotencyKey: `correction-add:${item.id}`, expectedTimeZone: "America/New_York", staffReason: "Approved correction request" }, now);
+  const retried = await outreachReviewRoute(db, "operator", new Request(`https://api.example.test/admin/hours/corrections/${item.id}/resolve`, { method: "POST" }), { action: "applied", note: "A different note", requestRevision: 0 }, now);
+  assert.equal(retried.status, 200); assert.equal(retried.body.entryId, first.body.id);
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS count FROM hours_entries").get().count, 1);
+  assert.deepEqual(resolution(db, item.id), { action: "corrected", note: "A different note", entryId: first.body.id, entryRevision: 0 });
 });
