@@ -25,6 +25,11 @@
 :where([data-module="hour-tracking"]) .outreach-correction-inbox .ui-status { min-height: auto; padding: 0 var(--space-2); }
 :where([data-module="hour-tracking"]) .outreach-correction-inbox-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-2)); right: 0; width: min(28rem,calc(100vw - var(--space-6))); max-height: min(32rem,70vh); overflow: auto; padding: var(--space-4); border: 1px solid var(--ui-border); background: var(--ui-surface); box-shadow: 0 var(--space-3) var(--space-8) color-mix(in srgb,var(--ui-text) 18%,transparent); }
 :where([data-module="hour-tracking"]) .outreach-correction-inbox-item { display: grid; gap: var(--space-2); padding-block: var(--space-3); border-bottom: 1px solid var(--ui-border); }
+:where([data-module="hour-tracking"]) .outreach-correction-diff { display: grid; gap: var(--space-1); padding: var(--space-3); background: var(--ui-surface-subtle); border-radius: var(--radius-control); }
+:where([data-module="hour-tracking"]) .outreach-correction-diff del { color: var(--ui-error); }
+:where([data-module="hour-tracking"]) .outreach-correction-diff ins { color: var(--ui-success); font-weight: 700; text-decoration: none; }
+:where([data-module="hour-tracking"]) .outreach-correction-diff blockquote { margin: var(--space-1) 0 0; padding-left: var(--space-3); border-left: 3px solid var(--ui-border); color: var(--ui-text-muted); }
+:where([data-module="hour-tracking"]) .outreach-correction-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 :where([data-module="hour-tracking"]) .outreach-catalog-settings { display: grid; gap: var(--space-6); min-width: 0; }
 :where([data-module="hour-tracking"]) .outreach-label-page { width: min(100%,48rem); }
 :where([data-module="hour-tracking"]) .outreach-label-manager-row { display: grid; gap: var(--space-2); padding-bottom: var(--space-3); border-bottom: 1px solid var(--ui-border); }

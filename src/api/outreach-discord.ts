@@ -7,7 +7,7 @@ import { requestOutreachCorrection } from "./outreach-review.ts";
 import { openCheckIns, outreachTimeZone } from "./outreach-check-in.ts";
 import { buttonState, cardColors, type CardEntry as Entry, entryCard, entryTimes, shownTitle, unfinishedButton } from "./outreach-discord-cards.ts";
 import { checkInView, outreachCheckInActions } from "./outreach-discord-check-in.ts";
-import { displayDate, parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
+import { displayDate, displayTime, parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
 import { outreachDiscordReport, outreachReportHours, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
 
 type Activity = { id: string; title: string; serviceDate: string };
@@ -112,7 +112,7 @@ async function logEntry(db: D1Database, account: string, idempotencyKey: string,
   let activity: Activity | undefined;
   try {
     const startLocal = parseDiscordTime(draft.start ?? ""); const endLocal = parseDiscordTime(draft.end ?? "");
-    if (!startLocal || !endLocal) throw new HttpError(400, "Write each time with AM or PM, such as 9:00 AM or 2:30 PM. A 24-hour time such as 14:30 works too.");
+    if (!startLocal || !endLocal) throw new HttpError(400, timeHelp);
     const settings = await db.prepare("SELECT time_zone AS timeZone FROM organization_settings WHERE installation_id='primary'").first<{ timeZone: string }>();
     if (!settings) throw new HttpError(409, "Outreach settings are unavailable.");
     activity = await choose(instantToCivil(now, settings.timeZone).date);
@@ -143,12 +143,36 @@ async function ownEntry(db: D1Database, account: string, id: string): Promise<En
 }
 const entryGone = "That entry is no longer counted or isn't yours. Run /outreach-report to see your current entries.";
 
+const timeHelp = "Write each time with AM or PM, such as 9:00 AM or 2:30 PM. A 24-hour time such as 14:30 works too.";
+const noteField = { id: "note", kind: "text" as const, label: "Note for Staff", description: "Optional.", long: true, required: false, maximum: 4000 };
+/** "2.5" for 150 minutes: what a member types for a duration-only entry. */
+const hoursTyped = (minutes: number) => String(Math.round(minutes / 6) / 10);
+
+/**
+ * The correction form for one of the member's own entries. It asks for the change itself, with the entry's current times
+ * filled in to edit, or for the entry's removal. Nothing has to be written.
+ */
 async function correctionForm(db: D1Database, account: string, id: string): Promise<Reply> {
   const entry = await ownEntry(db, account, id); const state = buttonState(entry?.id);
   if (!entry || !state) return entryGone;
   const when = [shortDate(entry.serviceDate, entry.serviceDate), entryTimes(entry) || outreachReportHours(entry.durationMinutes)].join(", ");
-  const title = shownTitle(entry); const room = 100 - when.length - 2;
-  return { form: { action: "send-correction", state, title: "Request a correction", fields: [{ id: "message", kind: "text", label: "What should Staff change?", description: `${title.length > room ? `${title.slice(0, room - 1)}…` : title}, ${when}`, long: true, maximum: 4000 }] } };
+  const title = shownTitle(entry); const room = 100 - when.length - 2; const duration = entry.timing === "duration";
+  return { form: { action: "send-correction", state, title: "Request a correction", fields: [
+    { id: "change", kind: "dropdown", label: "What should change?", description: `${title.length > room ? `${title.slice(0, room - 1)}…` : title}, ${when}`, choices: [{ label: duration ? "Change the total" : "Change the times", value: "change", selected: true }, { label: "Remove this entry", value: "remove" }] },
+    ...(duration ? [{ id: "hours", kind: "text" as const, label: "New total, in hours", placeholder: "2.5", value: hoursTyped(entry.durationMinutes), required: false, maximum: 6 }] : [
+      { id: "start", kind: "text" as const, label: "Start time", description: "In 5-minute steps", value: displayTime(entry.startLocal), required: false, maximum: 8 },
+      { id: "end", kind: "text" as const, label: "End time", description: "In 5-minute steps", value: displayTime(entry.endLocal), required: false, maximum: 8 },
+    ]),
+    noteField,
+  ] } };
+}
+
+/** Minutes between two times of one day, for showing a requested total. The request route works out the real one. */
+const minutesBetween = (start: string, end: string) => (Number(end.slice(0, 2)) - Number(start.slice(0, 2))) * 60 + Number(end.slice(3)) - Number(start.slice(3));
+/** Send a request, answering a refusal the member can fix (wrong times, nothing changed) with its reason. */
+async function sendCorrection(db: D1Database, account: string, interactionId: string, input: Record<string, unknown>, now: number): Promise<string | undefined> {
+  try { await requestOutreachCorrection(db, { channel: "discord", discordUserId: account }, { ...input, idempotencyKey: `correction:discord:${interactionId}` }, now); return undefined; }
+  catch (error) { if (error instanceof HttpError && error.status === 400) return error.message; throw error; }
 }
 
 async function submit(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
@@ -198,14 +222,16 @@ async function correctionChoices(db: D1Database, discordUser: string): Promise<R
   };
 }
 
-/** For an entry that is not in the list: the activity it belongs to, newest first, and what Staff should do. */
+/** For an entry that is not in the list: the activity it belongs to, newest first, and when the member was there. */
 async function missingEntryForm(db: D1Database, now: number): Promise<Reply> {
   const today = instantToCivil(now, await outreachTimeZone(db)).date;
   const activities = (await db.prepare("SELECT id,title,service_date AS serviceDate FROM hours_activities WHERE installation_id='primary' AND archived=0 AND service_date<=? ORDER BY service_date DESC,id LIMIT ?").bind(today, suggestedActivities).all<Activity>()).results ?? [];
   if (!activities.length) return "There are no Outreach activities yet. Ask Staff to add yours.";
   return { form: { action: "send-missing", title: "Request a correction", fields: [
     { id: "activity", kind: "dropdown", label: "Activity", placeholder: "Choose an activity", choices: activities.map((activity) => ({ label: suggestionName(activity, today), value: activity.id })) },
-    { id: "message", kind: "text", label: "What should Staff change?", description: "Say when you were there, such as 9:00 AM to 12:00 PM.", long: true, maximum: 4000 },
+    { id: "start", kind: "text", label: "Start time", description: "In 5-minute steps", placeholder: "9:00 AM", maximum: 8 },
+    { id: "end", kind: "text", label: "End time", description: "In 5-minute steps", placeholder: "12:00 PM", maximum: 8 },
+    noteField,
   ] } };
 }
 
@@ -281,19 +307,35 @@ export const outreachDiscordActions: Readonly<Record<string, DiscordModuleAction
   correct: (db, action) => correctionForm(db, action.discordUserId, action.state),
   "correct-entry": (db, action, now) => action.values[0] === entryNotListed ? missingEntryForm(db, now) : correctionForm(db, action.discordUserId, action.values[0] ?? ""),
   "send-missing": async (db, action, now) => {
-    const message = action.fields.message?.trim() ?? "";
-    if (!message) return "Describe what Staff should change.";
     const activity = await db.prepare("SELECT id,title,service_date AS serviceDate FROM hours_activities WHERE installation_id='primary' AND id=?").bind(action.picks.activity?.[0] ?? "").first<Activity>();
     if (!activity) return "That activity is no longer available. Run /outreach-correction again.";
-    await requestOutreachCorrection(db, { channel: "discord", discordUserId: action.discordUserId }, { message, activityId: activity.id, idempotencyKey: `correction:discord:${action.interactionId}` }, now);
-    return { update: true, card: { title: "Correction requested", description: shownTitle(activity), color: cardColors.waiting, fields: [{ name: "Date", value: displayDate(activity.serviceDate), inline: true }], footer: "Your hours change only after Staff review." }, rows: [{ buttons: [{ action: "report", label: "View my report" }] }] };
+    const startLocal = parseDiscordTime(action.fields.start ?? ""); const endLocal = parseDiscordTime(action.fields.end ?? ""); const note = action.fields.note?.trim();
+    if (!startLocal || !endLocal) return timeHelp;
+    if (endLocal <= startLocal) return "The end time must be after the start time.";
+    const refused = await sendCorrection(db, action.discordUserId, action.interactionId, { kind: "add", activityId: activity.id, startLocal, endLocal, ...(note ? { note } : {}) }, now);
+    if (refused) return refused;
+    return { update: true, card: { title: "Correction requested", description: shownTitle(activity), color: cardColors.waiting, fields: [{ name: "Date", value: displayDate(activity.serviceDate), inline: true }, { name: "Requested", value: `${displayTime(startLocal)} to ${displayTime(endLocal)} · ${outreachReportHours(minutesBetween(startLocal, endLocal))}` }], footer: "Your hours change only after Staff review." }, rows: [{ buttons: [{ action: "report", label: "View my report" }] }] };
   },
   "send-correction": async (db, action, now) => {
-    const message = action.fields.message?.trim() ?? ""; const entry = await ownEntry(db, action.discordUserId, action.state);
+    const entry = await ownEntry(db, action.discordUserId, action.state);
     if (!entry) return entryGone;
-    if (!message) return "Describe what Staff should change.";
-    await requestOutreachCorrection(db, { channel: "discord", discordUserId: action.discordUserId }, { message, receiptId: entry.id, idempotencyKey: `correction:discord:${action.interactionId}` }, now);
-    return { update: true, ...entryCard(entry, "Correction requested", { correction: true }) };
+    const note = action.fields.note?.trim(); const remove = action.picks.change?.[0] === "remove";
+    let input: Record<string, unknown>; let requested: string;
+    if (remove) { input = { kind: "remove" }; requested = "Remove this entry"; }
+    else if (entry.timing === "duration") {
+      const minutes = Math.round(Number((action.fields.hours ?? "").trim()) * 60);
+      if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) return "Enter the new total in hours, such as 2.5.";
+      input = { kind: "change", durationMinutes: minutes }; requested = outreachReportHours(minutes);
+    } else {
+      const startLocal = parseDiscordTime(action.fields.start ?? ""); const endLocal = parseDiscordTime(action.fields.end ?? "");
+      if (!startLocal || !endLocal) return timeHelp;
+      if (endLocal <= startLocal) return "The end time must be after the start time.";
+      input = { kind: "change", startLocal, endLocal }; requested = `${displayTime(startLocal)} to ${displayTime(endLocal)} · ${outreachReportHours(minutesBetween(startLocal, endLocal))}`;
+    }
+    const refused = await sendCorrection(db, action.discordUserId, action.interactionId, { ...input, receiptId: entry.id, ...(note ? { note } : {}) }, now);
+    if (refused) return refused;
+    const sent = entryCard(entry, "Correction requested", { correction: true });
+    return { update: true, ...sent, card: { ...sent.card!, fields: [...sent.card!.fields ?? [], { name: "Requested", value: requested }] } };
   },
 });
 

@@ -25,7 +25,7 @@ function act(db, id, { state = "", values = [], fields = {}, picks = {}, account
 const send = (db, activity, start, end, extra = {}) => act(db, "log", { picks: { activity: [activity] }, fields: { start, end, notes: "" }, ...extra });
 const field = (reply, id) => reply.form.fields.find((item) => item.id === id);
 const chosen = (reply) => field(reply, "activity").choices.filter((choice) => choice.selected).map((choice) => choice.value);
-const corrections = (db) => db.raw.prepare("SELECT entry_id AS entryId,message,status FROM hours_correction_requests ORDER BY rowid").all().map((row) => ({ ...row }));
+const corrections = (db) => db.raw.prepare("SELECT entry_id AS entryId,activity_id AS activityId,kind,proposed_start_local AS start,proposed_end_local AS end,proposed_duration_minutes AS minutes,member_note AS note,message,status FROM hours_correction_requests ORDER BY rowid").all().map((row) => ({ ...row }));
 function linkedDatabase() {
   const db = outreachDatabase();
   db.raw.prepare("UPDATE members SET discord_user_id=? WHERE id='member-a'").run(discordUser);
@@ -158,23 +158,39 @@ test("typed times never turn an afternoon into the early morning", () => {
   for (const typed of ["2:00", "9", "13 PM", "0 AM", "24:00", "9:60 AM", "930", "", "9:00 XM", "9:0 AM"]) assert.equal(parseDiscordTime(typed), undefined, typed);
 });
 
-test("a correction starts from the member's own entry and changes nothing until Staff review", async () => {
+test("a correction carries the new times for the member's own entry and changes nothing until Staff review", async () => {
   const db = linkedDatabase(); event(db, "today", today, `Test ${"L".repeat(120)}`); await send(db, "today", "9 AM", "11 AM");
   const id = db.raw.prepare("SELECT id FROM hours_entries").get().id;
   for (const opened of [await act(db, "correct", { state: id }), await act(db, "correct-entry", { values: [id] })]) {
     assert.deepEqual([opened.form.action, opened.form.state], ["send-correction", id]);
-    assert.ok(field(opened, "message").description.length <= 100); assert.match(field(opened, "message").description, /…, Nov 20, 9:00 AM to 11:00 AM$/);
+    assert.deepEqual(opened.form.fields.map((item) => [item.id, item.required !== false]), [["change", true], ["start", false], ["end", false], ["note", false]]);
+    assert.ok(field(opened, "change").description.length <= 100); assert.match(field(opened, "change").description, /…, Nov 20, 9:00 AM to 11:00 AM$/);
+    assert.deepEqual(field(opened, "change").choices, [{ label: "Change the times", value: "change", selected: true }, { label: "Remove this entry", value: "remove" }]);
+    // The entry's own times are filled in to edit, and nothing has to be written.
+    assert.deepEqual([field(opened, "start").value, field(opened, "end").value], ["9:00 AM", "11:00 AM"]);
   }
-  const sent = await act(db, "send-correction", { state: id, fields: { message: " I stayed until 11:30. " } });
+  const sent = await act(db, "send-correction", { state: id, picks: { change: ["change"] }, fields: { start: "9:00 AM", end: "11:30 am", note: "" } });
   assert.equal(sent.update, true); assert.equal(sent.card.title, "Correction requested"); assert.equal(sent.card.footer, "Your hours change only after Staff review.");
+  assert.deepEqual(sent.card.fields.at(-1), { name: "Requested", value: "9:00 AM to 11:30 AM · 2.50 hours" });
   assert.deepEqual(sent.rows, [{ buttons: [{ action: "report", label: "View my report" }] }]);
-  assert.deepEqual(corrections(db), [{ entryId: id, message: "I stayed until 11:30.", status: "open" }]);
+  assert.deepEqual(corrections(db), [{ entryId: id, activityId: null, kind: "change", start: "09:00", end: "11:30", minutes: 150, note: null, message: "Change hours: 9:00 AM to 11:30 AM", status: "open" }]);
   assert.equal(entries(db)[0].minutes, 120);
 
-  assert.equal(await act(db, "send-correction", { state: id, fields: { message: "  " } }), "Describe what Staff should change.");
-  db.raw.prepare("UPDATE members SET discord_user_id='100000000000000002' WHERE id='member-b'").run();
-  for (const reply of [await act(db, "correct", { state: id, account: "100000000000000002" }), await act(db, "send-correction", { state: id, fields: { message: "Not mine" }, account: "100000000000000002" }), await act(db, "correct-entry"), await act(db, "correct", { state: "missing" })]) assert.match(reply, /isn't yours/, "another member's button or a stale one opens nothing");
+  // What the member can fix is said plainly, and nothing is stored.
+  assert.match(await act(db, "send-correction", { state: id, picks: { change: ["change"] }, fields: { start: "9", end: "11 AM" } }), /AM or PM/);
+  assert.equal(await act(db, "send-correction", { state: id, picks: { change: ["change"] }, fields: { start: "11 AM", end: "9 AM" } }), "The end time must be after the start time.");
+  assert.equal(await act(db, "send-correction", { state: id, picks: { change: ["change"] }, fields: { start: "9 AM", end: "11 AM" } }), "Those are the entry's current times");
+  assert.match(await act(db, "send-correction", { state: id, picks: { change: ["change"] }, fields: { start: "9:02 AM", end: "11 AM" } }), /five-minute/);
   assert.equal(corrections(db).length, 1);
+
+  // Removal needs no times, and a note is kept when given.
+  const removal = await act(db, "send-correction", { state: id, picks: { change: ["remove"] }, fields: { start: "9:00 AM", end: "11:00 AM", note: " Wrong event. " } });
+  assert.deepEqual(removal.card.fields.at(-1), { name: "Requested", value: "Remove this entry" });
+  assert.deepEqual(corrections(db)[1], { entryId: id, activityId: null, kind: "remove", start: null, end: null, minutes: null, note: "Wrong event.", message: "Remove this entry", status: "open" });
+
+  db.raw.prepare("UPDATE members SET discord_user_id='100000000000000002' WHERE id='member-b'").run();
+  for (const reply of [await act(db, "correct", { state: id, account: "100000000000000002" }), await act(db, "send-correction", { state: id, picks: { change: ["remove"] }, account: "100000000000000002" }), await act(db, "correct-entry"), await act(db, "correct", { state: "missing" })]) assert.match(reply, /isn't yours/, "another member's entry, or none");
+  assert.equal(corrections(db).length, 2);
 });
 
 test("every action the messages use is declared with its kind and has a handler", () => {
@@ -205,7 +221,7 @@ test("/outreach-correction lists the member's own entries, newest first, and ask
   assert.ok(choices.every((choice) => choice.label.length <= 100 && choice.description.length <= 100));
 
   // An entry with an open request says so and can still be chosen.
-  await act(db, "send-correction", { state: ids[0], fields: { message: "I stayed until noon." } });
+  await act(db, "send-correction", { state: ids[0], picks: { change: ["change"] }, fields: { start: "9 AM", end: "12 PM" } });
   const again = (await correctionCommand(db)).rows[0].dropdown.choices;
   assert.match(again[0].description, / · correction requested$/); assert.doesNotMatch(again[1].description, /correction requested/);
 
@@ -216,22 +232,23 @@ test("/outreach-correction lists the member's own entries, newest first, and ask
   assert.match(await correctionCommand(db, "100000000000000009"), /not linked/);
 });
 
-test("an entry that isn't listed is requested against its activity", async () => {
+test("an entry that isn't listed is requested as a new entry on its activity", async () => {
   const db = linkedDatabase(); event(db, "past", "2026-11-10", "Test Toy Drive"); event(db, "today", today, "Test Science Night");
   event(db, "future", "2026-11-25", "Test Future Fair"); event(db, "gone", "2026-11-12", "Test Archived", { archived: 1 });
   const opened = await act(db, "correct-entry", { values: ["not-listed"] });
   assert.equal(opened.form.action, "send-missing");
   assert.deepEqual(field(opened, "activity").choices.map((choice) => choice.value), ["today", "past"]);
-  assert.equal(field(opened, "message").kind, "text");
+  assert.deepEqual(opened.form.fields.map((item) => [item.id, item.required !== false]), [["activity", true], ["start", true], ["end", true], ["note", false]]);
 
-  const sent = await act(db, "send-missing", { picks: { activity: ["past"] }, fields: { message: " I was there 9 to noon and forgot to log. " } });
+  const sent = await act(db, "send-missing", { picks: { activity: ["past"] }, fields: { start: "9 AM", end: "12 PM", note: " Forgot to log. " } });
   assert.equal(sent.update, true); assert.equal(sent.card.title, "Correction requested"); assert.equal(sent.card.description, "Test Toy Drive");
-  assert.deepEqual(requests(db), [{ entryId: null, activityId: "past", message: "I was there 9 to noon and forgot to log.", status: "open" }]);
+  assert.deepEqual(sent.card.fields.at(-1), { name: "Requested", value: "9:00 AM to 12:00 PM · 3.00 hours" });
+  assert.deepEqual(corrections(db), [{ entryId: null, activityId: "past", kind: "add", start: "09:00", end: "12:00", minutes: 180, note: "Forgot to log.", message: "Add a missing entry: 9:00 AM to 12:00 PM", status: "open" }]);
   assert.equal(entries(db).length, 0);
 
-  assert.equal(await act(db, "send-missing", { picks: { activity: ["past"] }, fields: { message: " " } }), "Describe what Staff should change.");
-  assert.match(await act(db, "send-missing", { picks: { activity: ["nowhere"] }, fields: { message: "Missing" } }), /no longer available/);
-  assert.match(await act(db, "send-missing", { fields: { message: "Missing" } }), /no longer available/);
-  await assert.rejects(act(db, "send-missing", { picks: { activity: ["future"] }, fields: { message: "Not yet" } }), /valid Outreach activity/);
-  assert.equal(requests(db).length, 1);
+  assert.match(await act(db, "send-missing", { picks: { activity: ["past"] }, fields: { start: "", end: "12 PM" } }), /AM or PM/);
+  assert.match(await act(db, "send-missing", { picks: { activity: ["nowhere"] }, fields: { start: "9 AM", end: "12 PM" } }), /no longer available/);
+  assert.match(await act(db, "send-missing", { fields: { start: "9 AM", end: "12 PM" } }), /no longer available/);
+  assert.match(await act(db, "send-missing", { picks: { activity: ["future"] }, fields: { start: "9 AM", end: "12 PM" } }), /valid Outreach activity/);
+  assert.equal(corrections(db).length, 1);
 });

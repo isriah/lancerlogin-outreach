@@ -10,5 +10,9 @@
   {
     "name": "0003_discord_check_in.sql",
     "sha256": "95b0b2658ad9fed7f0aa21fd02991bfcff14acf1bbc8fefcc82a57f0e0cf3e65"
+  },
+  {
+    "name": "0004_correction_proposals.sql",
+    "sha256": "b7bd6068b47f4b960a741f34d9e1e510ae7f0f159953c531bfaf24d878bf1331"
   }
 ]
