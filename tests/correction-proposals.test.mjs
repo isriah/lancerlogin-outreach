@@ -207,3 +207,38 @@ test("approving a missing entry again after its entry was added resolves against
   assert.equal(db.raw.prepare("SELECT COUNT(*) AS count FROM hours_entries").get().count, 1);
   assert.deepEqual(resolution(db, item.id), { action: "corrected", note: "A different note", entryId: first.body.id, entryRevision: 0 });
 });
+
+test("a second approval of the same missing entry leaves the entry counted", async () => {
+  // Two Staff, two tabs or a retry: the second finds the request resolved against this entry and must not take it back.
+  const db = database(); db.raw.prepare("INSERT INTO users VALUES ('operator')").run();
+  await discord(db, { kind: "add", activityId: "drive", startLocal: "09:00", endLocal: "12:00" });
+  const [item] = await open(db);
+  // The second approval read the request while it was still open; the first resolves it between that read and the second's write.
+  const raw = db.prepare.bind(db); let raced = false;
+  db.prepare = (sql) => {
+    const statement = raw(sql);
+    if (!raced && sql.startsWith("SELECT k.entry_id")) { const first = statement.first.bind(statement); statement.first = async (...values) => { raced = true; const found = await first(...values); await resolve(db, item.id, { action: "applied", requestRevision: 0 }); return found; }; }
+    return statement;
+  };
+  await assert.rejects(outreachReviewRoute(db, "operator", new Request(`https://api.example.test/admin/hours/corrections/${item.id}/resolve`, { method: "POST" }), { action: "applied", requestRevision: 0 }, now), (error) => error.status === 409);
+  db.prepare = raw;
+  assert.equal(raced, true);
+  assert.deepEqual(db.raw.prepare("SELECT status,revision FROM hours_entries").all().map((row) => ({ ...row })), [{ status: "counted", revision: 0 }]);
+  assert.equal(resolution(db, item.id).action, "corrected");
+});
+
+test("an entry added for a request that was rejected meanwhile is taken back", async () => {
+  const db = database();
+  await discord(db, { kind: "add", activityId: "drive", startLocal: "09:00", endLocal: "12:00" });
+  const [item] = await open(db);
+  const raw = db.prepare.bind(db); let raced = false;
+  db.prepare = (sql) => {
+    const statement = raw(sql);
+    if (!raced && sql.startsWith("SELECT k.entry_id")) { const first = statement.first.bind(statement); statement.first = async (...values) => { raced = true; const found = await first(...values); await resolve(db, item.id, { action: "dismissed", requestRevision: 0 }); return found; }; }
+    return statement;
+  };
+  await assert.rejects(resolve(db, item.id, { action: "applied", requestRevision: 0 }), (error) => error.status === 409 && /reload/.test(error.message));
+  db.prepare = raw;
+  assert.deepEqual(db.raw.prepare("SELECT status,revision FROM hours_entries").all().map((row) => ({ ...row })), [{ status: "void", revision: 1 }]);
+  assert.equal(resolution(db, item.id).action, "dismissed");
+});

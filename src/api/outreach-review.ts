@@ -221,12 +221,18 @@ async function applyMissingEntry(db: D1Database, actor: string, request: Row, no
   }, now);
   const entryId = earlier?.entryId ?? String((created!.body as { id?: unknown }).id ?? "");
   if (!entryId) throw new HttpError(409, "The added entry could not be confirmed; retry");
+  // A saved receipt can be for an entry Staff have since voided or changed by hand; the request is then theirs to settle.
+  if (created?.status === 200 && !await db.prepare("SELECT 1 FROM hours_entries WHERE installation_id=? AND id=? AND status='counted' AND revision=0").bind(installationId, entryId).first()) throw new HttpError(409, "The entry added for this request was changed afterwards; reject the request or record the entry by hand");
   const results = await db.batch([
     db.prepare("UPDATE hours_correction_requests SET status='resolved',revision=1,resolved_at=? WHERE installation_id=? AND id=? AND revision=? AND status='open'").bind(nowText, installationId, requestId, requestRevision),
     db.prepare("INSERT INTO hours_correction_resolutions(installation_id,request_id,action,note,actor_user_id,entry_id,entry_revision,created_at) SELECT ?,?,'corrected',?,?,?,0,? WHERE changes()=1").bind(installationId, requestId, note || noResolutionNote, actor, entryId, nowText),
     db.prepare("INSERT INTO audit_log(id,installation_id,actor_user_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,?,?,'outreach.correction_resolved','outreach_correction',?,?,? WHERE EXISTS(SELECT 1 FROM hours_correction_resolutions WHERE installation_id=? AND request_id=? AND entry_id=?)").bind(crypto.randomUUID(), installationId, actor, requestId, JSON.stringify({ action: "applied", entryId, entryRevision: 0 }), nowText, installationId, requestId, entryId),
   ]);
   if (results.some((result) => result.meta?.changes !== 1)) {
+    // Another approval of this same request may have resolved it against this very entry: then the entry stands. Only an
+    // entry this call added, for a request that ended some other way, is taken back.
+    const settled = await db.prepare("SELECT 1 FROM hours_correction_resolutions WHERE installation_id=? AND request_id=? AND entry_id=?").bind(installationId, requestId, entryId).first();
+    if (settled || created?.status !== 201) throw new HttpError(409, "Correction request changed; reload before resolving");
     const undone = await outreachEntryRoute(db, actor, new Request(`https://outreach.invalid/admin/hours/entries/${encodeURIComponent(entryId)}`, { method: "PATCH" }), { revision: 0, action: "voided", reason: "The correction request was resolved before this entry could be added" }, now).then(() => true, () => false);
     throw new HttpError(409, undone ? "Correction request changed; reload before resolving" : "Correction request changed after its entry was added; void that entry in the activity if it should not count");
   }

@@ -159,7 +159,7 @@ async function correctionForm(db: D1Database, account: string, id: string): Prom
   const title = shownTitle(entry); const room = 100 - when.length - 2; const duration = entry.timing === "duration";
   return { form: { action: "send-correction", state, title: "Request a correction", fields: [
     { id: "change", kind: "dropdown", label: "What should change?", description: `${title.length > room ? `${title.slice(0, room - 1)}…` : title}, ${when}`, choices: [{ label: duration ? "Change the total" : "Change the times", value: "change", selected: true }, { label: "Remove this entry", value: "remove" }] },
-    ...(duration ? [{ id: "hours", kind: "text" as const, label: "New total, in hours", placeholder: "2.5", value: hoursTyped(entry.durationMinutes), required: false, maximum: 6 }] : [
+    ...(duration ? [{ id: "hours", kind: "text" as const, label: "New total, in hours", placeholder: "2.5", value: hoursTyped(entry.durationMinutes), required: false, maximum: 8 }] : [
       { id: "start", kind: "text" as const, label: "Start time", description: "In 5-minute steps", value: displayTime(entry.startLocal), required: false, maximum: 8 },
       { id: "end", kind: "text" as const, label: "End time", description: "In 5-minute steps", value: displayTime(entry.endLocal), required: false, maximum: 8 },
     ]),
