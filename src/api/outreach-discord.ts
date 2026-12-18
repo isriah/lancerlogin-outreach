@@ -7,7 +7,7 @@ import { requestOutreachCorrection } from "./outreach-review.ts";
 import { openCheckIns, outreachTimeZone } from "./outreach-check-in.ts";
 import { buttonState, cardColors, type CardEntry as Entry, entryCard, entryTimes, shownTitle, unfinishedButton } from "./outreach-discord-cards.ts";
 import { checkInView, outreachCheckInActions } from "./outreach-discord-check-in.ts";
-import { parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
+import { displayDate, parseDiscordTime, shortDate } from "../shared/outreach-discord-time.ts";
 import { outreachDiscordReport, outreachReportHours, outreachReportUnlinked, type OutreachReportEntry, type OutreachReportTotals } from "../shared/outreach-discord-report.ts";
 
 type Activity = { id: string; title: string; serviceDate: string };
@@ -165,15 +165,48 @@ async function submit(db: D1Database, interaction: DiscordModuleInteraction, now
   return logEntry(db, identity.discordUserId, identity.idempotencyKey, draft, async (today) => reference ? namedActivity(db, reference, today) : todays[0]!, now);
 }
 
-async function correction(db: D1Database, interaction: DiscordModuleInteraction, now: number) {
-  const options = commandOptions(interaction, ["message", "receipt", "date"]); const identity = linkedIdentity(interaction); const message = options.get("message") ?? "";
-  if (!message) throw new HttpError(400, "Describe what Staff should review.");
-  const saved = await requestOutreachCorrection(db, { channel: "discord", discordUserId: identity.discordUserId }, {
-    message, ...(options.get("receipt") ? { receiptId: options.get("receipt") } : {}), ...(options.get("date") ? { serviceDate: options.get("date") } : {}),
-    idempotencyKey: `correction:${identity.idempotencyKey}`,
-  }, now);
-  const receipt = saved.body as { reference: string };
-  return `${saved.status === 200 ? "This exact correction request was already received" : "Correction request received"}. Staff review is required before totals change. Reference: ${receipt.reference}`;
+/** The last choice in the entry list, for an entry that is missing or older than the list shows. */
+const entryNotListed = "not-listed";
+/** Discord shows 25 choices: the member's 24 newest counted entries, then the choice above. */
+const listedEntries = 24;
+const cut = (text: string, length: number) => text.length > length ? `${text.slice(0, length - 1)}…` : text;
+
+/**
+ * /outreach-correction: the member's own recent entries to choose from. Every request then names an entry or an activity,
+ * so Staff can open it, and nobody types a receipt reference. An entry that already has an open request can be chosen
+ * again: Staff may need more detail.
+ */
+async function correctionChoices(db: D1Database, discordUser: string): Promise<Reply> {
+  const [context, recent] = await Promise.all([
+    db.prepare(`SELECT (SELECT COUNT(*) FROM members WHERE installation_id='primary' AND discord_user_id=?) AS linked,
+      (SELECT id FROM members WHERE installation_id='primary' AND discord_user_id=? AND active=1 ORDER BY id LIMIT 1) AS memberId`).bind(discordUser, discordUser).first<{ linked: number; memberId: string | null }>(),
+    db.prepare(`WITH ${linkedMember}
+      SELECT e.id,a.title,e.service_date AS serviceDate,e.start_local AS startLocal,e.end_local AS endLocal,e.timing,e.duration_minutes AS durationMinutes,
+        EXISTS(SELECT 1 FROM hours_correction_requests r WHERE r.installation_id=e.installation_id AND r.entry_id=e.id AND r.status='open') AS requested
+      FROM hours_entries e JOIN hours_activities a ON a.installation_id=e.installation_id AND a.id=e.activity_id
+      WHERE e.installation_id='primary' AND e.status='counted' AND e.member_id IN (SELECT id FROM linked) ORDER BY e.start_ms DESC,e.id DESC LIMIT ${listedEntries}`).bind(discordUser).all<Entry & { requested: number }>(),
+  ]);
+  if (!context || Number(context.linked) !== 1 || !context.memberId) return outreachReportUnlinked;
+  const entries = (recent.results ?? []).filter((entry) => buttonState(entry.id)).map((entry) => ({ ...entry, durationMinutes: Number(entry.durationMinutes) }));
+  const choices = entries.map((entry) => ({
+    label: cut(shownTitle(entry), 100), value: entry.id,
+    description: cut([shortDate(entry.serviceDate, entries[0]!.serviceDate), entryTimes(entry), outreachReportHours(entry.durationMinutes), ...(Number(entry.requested) ? ["correction requested"] : [])].filter(Boolean).join(" · "), 100),
+  }));
+  return {
+    content: entries.length ? "Which entry should Staff look at?" : "You have no counted entries yet. If one is missing, choose the activity it belongs to.",
+    rows: [{ dropdown: { action: "correct-entry", placeholder: "Choose an entry", choices: [...choices, { label: "My entry isn't listed", value: entryNotListed, description: "Choose the activity instead" }] } }],
+  };
+}
+
+/** For an entry that is not in the list: the activity it belongs to, newest first, and what Staff should do. */
+async function missingEntryForm(db: D1Database, now: number): Promise<Reply> {
+  const today = instantToCivil(now, await outreachTimeZone(db)).date;
+  const activities = (await db.prepare("SELECT id,title,service_date AS serviceDate FROM hours_activities WHERE installation_id='primary' AND archived=0 AND service_date<=? ORDER BY service_date DESC,id LIMIT ?").bind(today, suggestedActivities).all<Activity>()).results ?? [];
+  if (!activities.length) return "There are no Outreach activities yet. Ask Staff to add yours.";
+  return { form: { action: "send-missing", title: "Request a correction", fields: [
+    { id: "activity", kind: "dropdown", label: "Activity", placeholder: "Choose an activity", choices: activities.map((activity) => ({ label: suggestionName(activity, today), value: activity.id })) },
+    { id: "message", kind: "text", label: "What should Staff change?", description: "Say when you were there, such as 9:00 AM to 12:00 PM.", long: true, maximum: 4000 },
+  ] } };
 }
 
 // The members linked to this Discord account that may report: exactly one must exist and be active, or the reply says so.
@@ -227,7 +260,7 @@ async function memberReport(db: D1Database, discordUser: string, now: number): P
 
 export const outreachDiscordHandlers: Readonly<Record<string, DiscordModuleInteractionHandler>> = Object.freeze({
   "outreach-submit": submit,
-  "outreach-correction": correction,
+  "outreach-correction": async (db, interaction) => { commandOptions(interaction, []); return correctionChoices(db, discordUserId(interaction)); },
   "outreach-report": report,
   "outreach-checkin": async (db, interaction, now) => { commandOptions(interaction, []); return checkInView(db, discordUserId(interaction), now); },
 });
@@ -246,7 +279,15 @@ export const outreachDiscordActions: Readonly<Record<string, DiscordModuleAction
   report: (db, action, now) => memberReport(db, action.discordUserId, now),
   ...outreachCheckInActions,
   correct: (db, action) => correctionForm(db, action.discordUserId, action.state),
-  "correct-entry": (db, action) => correctionForm(db, action.discordUserId, action.values[0] ?? ""),
+  "correct-entry": (db, action, now) => action.values[0] === entryNotListed ? missingEntryForm(db, now) : correctionForm(db, action.discordUserId, action.values[0] ?? ""),
+  "send-missing": async (db, action, now) => {
+    const message = action.fields.message?.trim() ?? "";
+    if (!message) return "Describe what Staff should change.";
+    const activity = await db.prepare("SELECT id,title,service_date AS serviceDate FROM hours_activities WHERE installation_id='primary' AND id=?").bind(action.picks.activity?.[0] ?? "").first<Activity>();
+    if (!activity) return "That activity is no longer available. Run /outreach-correction again.";
+    await requestOutreachCorrection(db, { channel: "discord", discordUserId: action.discordUserId }, { message, activityId: activity.id, idempotencyKey: `correction:discord:${action.interactionId}` }, now);
+    return { update: true, card: { title: "Correction requested", description: shownTitle(activity), color: cardColors.waiting, fields: [{ name: "Date", value: displayDate(activity.serviceDate), inline: true }], footer: "Your hours change only after Staff review." }, rows: [{ buttons: [{ action: "report", label: "View my report" }] }] };
+  },
   "send-correction": async (db, action, now) => {
     const message = action.fields.message?.trim() ?? ""; const entry = await ownEntry(db, action.discordUserId, action.state);
     if (!entry) return entryGone;

@@ -179,6 +179,59 @@ test("a correction starts from the member's own entry and changes nothing until 
 
 test("every action the messages use is declared with its kind and has a handler", () => {
   assert.deepEqual(Object.keys(outreachDiscordActions).sort(), manifest.discordActions.map((action) => action.id).sort());
-  assert.deepEqual(Object.fromEntries(manifest.discordActions.map((action) => [action.id, action.kind])), { "log-hours": "button", log: "form", report: "button", correct: "button", "correct-entry": "dropdown", "send-correction": "form",
+  assert.deepEqual(Object.fromEntries(manifest.discordActions.map((action) => [action.id, action.kind])), { "log-hours": "button", log: "form", report: "button", correct: "button", "correct-entry": "dropdown", "send-correction": "form", "send-missing": "form",
     "check-in": "button", "check-in-choose": "dropdown", "check-in-view": "button", "check-out": "button", "event-check-in": "button", "event-check-out": "button", "end-time": "button", "finish-check-in": "form", "not-there": "button" });
+});
+
+const correctionCommand = (db, account = discordUser) => outreachDiscordHandlers["outreach-correction"](db, { id: String(200000000000000000n + BigInt(++sequence)), type: 2, member: { user: { id: account } }, data: { name: "outreach-correction" } }, now);
+const requests = (db) => db.raw.prepare("SELECT entry_id AS entryId,activity_id AS activityId,message,status FROM hours_correction_requests ORDER BY rowid").all().map((row) => ({ ...row }));
+
+test("/outreach-correction lists the member's own entries, newest first, and asks for no receipt", async () => {
+  assert.equal(manifest.discordCommands.find((command) => command.name === "outreach-correction").options, undefined);
+  const db = linkedDatabase(); event(db, "older", "2026-11-18", "Test Library Demo"); event(db, "today", today, "Test Science Night");
+  await send(db, "older", "1 PM", "4 PM"); await send(db, "today", "9 AM", "11 AM");
+  db.raw.prepare("UPDATE members SET discord_user_id='100000000000000002' WHERE id='member-b'").run();
+  await send(db, "today", "9 AM", "10 AM", { account: "100000000000000002" });
+  const ids = db.raw.prepare("SELECT e.id FROM hours_entries e WHERE e.member_id='member-a' ORDER BY e.start_ms DESC").all().map((row) => row.id);
+  assert.equal(ids.length, 2);
+
+  const listed = await correctionCommand(db);
+  assert.equal(listed.content, "Which entry should Staff look at?"); assert.equal(listed.card, undefined);
+  const { action, choices } = listed.rows[0].dropdown;
+  assert.equal(action, "correct-entry");
+  assert.deepEqual(choices.map((choice) => choice.value), [...ids, "not-listed"]);
+  assert.deepEqual(choices.map((choice) => choice.label), ["Test Science Night", "Test Library Demo", "My entry isn't listed"]);
+  assert.match(choices[0].description, /^Nov 20 · 9:00 AM to 11:00 AM · /); assert.match(choices[1].description, /^Nov 18 · 1:00 PM to 4:00 PM · /);
+  assert.ok(choices.every((choice) => choice.label.length <= 100 && choice.description.length <= 100));
+
+  // An entry with an open request says so and can still be chosen.
+  await act(db, "send-correction", { state: ids[0], fields: { message: "I stayed until noon." } });
+  const again = (await correctionCommand(db)).rows[0].dropdown.choices;
+  assert.match(again[0].description, / · correction requested$/); assert.doesNotMatch(again[1].description, /correction requested/);
+
+  // Someone with no entries is offered the activity list, and an account that is not linked is told so.
+  db.raw.prepare("UPDATE members SET discord_user_id='100000000000000003' WHERE id='member-c'").run();
+  const none = await correctionCommand(db, "100000000000000003");
+  if (typeof none !== "string") { assert.match(none.content, /no counted entries yet/); assert.deepEqual(none.rows[0].dropdown.choices.map((choice) => choice.value), ["not-listed"]); }
+  assert.match(await correctionCommand(db, "100000000000000009"), /not linked/);
+});
+
+test("an entry that isn't listed is requested against its activity", async () => {
+  const db = linkedDatabase(); event(db, "past", "2026-11-10", "Test Toy Drive"); event(db, "today", today, "Test Science Night");
+  event(db, "future", "2026-11-25", "Test Future Fair"); event(db, "gone", "2026-11-12", "Test Archived", { archived: 1 });
+  const opened = await act(db, "correct-entry", { values: ["not-listed"] });
+  assert.equal(opened.form.action, "send-missing");
+  assert.deepEqual(field(opened, "activity").choices.map((choice) => choice.value), ["today", "past"]);
+  assert.equal(field(opened, "message").kind, "text");
+
+  const sent = await act(db, "send-missing", { picks: { activity: ["past"] }, fields: { message: " I was there 9 to noon and forgot to log. " } });
+  assert.equal(sent.update, true); assert.equal(sent.card.title, "Correction requested"); assert.equal(sent.card.description, "Test Toy Drive");
+  assert.deepEqual(requests(db), [{ entryId: null, activityId: "past", message: "I was there 9 to noon and forgot to log.", status: "open" }]);
+  assert.equal(entries(db).length, 0);
+
+  assert.equal(await act(db, "send-missing", { picks: { activity: ["past"] }, fields: { message: " " } }), "Describe what Staff should change.");
+  assert.match(await act(db, "send-missing", { picks: { activity: ["nowhere"] }, fields: { message: "Missing" } }), /no longer available/);
+  assert.match(await act(db, "send-missing", { fields: { message: "Missing" } }), /no longer available/);
+  await assert.rejects(act(db, "send-missing", { picks: { activity: ["future"] }, fields: { message: "Not yet" } }), /valid Outreach activity/);
+  assert.equal(requests(db).length, 1);
 });
