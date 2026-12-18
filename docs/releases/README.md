@@ -2,6 +2,7 @@
 
 Every stable or beta release tag has a matching `vX.Y.Z.md` or `vX.Y.Z-beta.N.md` file in this directory. The release is published with it as the GitHub release body. Start with a plain-English summary, followed by Bugs fixed, Features added and Features removed. Include update or repair instructions only when specific user action is required.
 
+- [v1.5.0](v1.5.0.md) - Discord forms, check-in and check-out, and corrections that carry the change with one-click approval
 - [v1.4.2](v1.4.2.md) - A one-activity calendar day opens its activity, no Discord publishing for Events that have started, and plain activity names on the public form
 - [v1.4.1](v1.4.1.md) - The automatic publication switches say whether they are on or off
 - [v1.4.0](v1.4.0.md) - `/outreach-report`: members' private Outreach participation summary in Discord

@@ -2,6 +2,10 @@
 
 All notable changes to the LancerLogin Outreach plugin. Versions follow LancerLogin's release rules: stable `X.Y.Z`, beta `X.Y.Z-beta.N`. Full patch notes for each release are in [docs/releases](docs/releases/README.md).
 
+## [1.5.0] - 2026-12-17
+
+Members can log hours from a Discord form, check in to and out of an event with `/outreach-checkin`, and ask for a correction by editing their entry's times. Staff see each correction as a before and after with the member's new total and approve it in one click; a Staff note is optional. A Discord correction request without a receipt, which could never be resolved, can now be. Needs Core 2.1.0-beta.21 or later (module SDK 1.17.0). Adds two migrations; backups use version 7. [Release notes](docs/releases/v1.5.0.md).
+
 ## [1.4.2] - 2026-12-14
 
 On a computer, a day with exactly one activity in the **Activity calendar** opens that activity, as a one-meeting day does on the Dashboard. An Event that has started no longer offers publishing to Discord, which Discord would refuse; an Event already there can still be unpublished. The public participation form lists a reopened activity by date and title only, without "- reopened by Staff". Works with the same Core releases as 1.4.1; no migration. [Release notes](docs/releases/v1.4.2.md).
