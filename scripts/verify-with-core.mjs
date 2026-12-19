@@ -11,12 +11,17 @@
 // In CI a Core checkout at any other commit is refused, unless --unpinned says that is intended: Verify's non-blocking
 // "verify against Core main" entry checks this plugin against Core's main branch that way.
 //
+// The plugin's Core-side tests travel with it in core-tests/, at Core's paths (core-tests/tests-ts/outreach/... and
+// core-tests/module-tests/<module id>.json). Before the gate runs they are copied over the Core checkout, replacing Core's
+// own copies, so the gate runs this commit's tests even against a published Core that still has older ones; Core's files
+// are put back afterwards. Newer Cores also overlay them themselves (scripts/plugin-core-tests.mjs in Core).
+//
 // Core's tests also compose the other plugins Core pins (scripts/official-modules.json and tests/fixtures/*.modules.json).
 // Those are public repositories, so when neither LANCERLOGIN_PLUGIN_TOKEN nor LANCERLOGIN_PLUGIN_CHECKOUTS is set, this
 // script clones them anonymously into a temporary directory and points LANCERLOGIN_PLUGIN_CHECKOUTS at it. No token is
 // needed. LANCERLOGIN_PLUGIN_TOKEN only matters if a pinned Core ever composes private plugin repositories.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -56,6 +61,42 @@ export function corePluginRepositories(coreRoot, ownRepository) {
   return repositories;
 }
 
+export const coreTestsDirectory = "core-tests";
+
+/** Why a core-tests path may not be copied into Core, or undefined: only Core's test folders and this module's manifest. */
+export function refusedCoreTestPath(path, moduleId) {
+  if (!/^[A-Za-z0-9._/-]+$/.test(path) || path.split("/").some((part) => part === "" || part === "." || part === "..")) return "is not a plain relative path";
+  const [top, ...rest] = path.split("/");
+  if (top === "module-tests") return rest.length === 1 && rest[0] === `${moduleId}.json` ? undefined : `may only be module-tests/${moduleId}.json`;
+  return ["tests", "tests-ts", "tests-browser"].includes(top) && rest.length ? undefined : "is outside tests, tests-ts, tests-browser and module-tests";
+}
+
+/**
+ * Copy the committed core-tests/ files over the Core checkout at the same paths. Returns a function that puts Core's
+ * replaced files back and removes the added files and folders. Only files tracked in this commit are copied.
+ */
+export function overlayCoreTests(coreRoot, moduleId, root = pluginRoot) {
+  const prefix = `${coreTestsDirectory}/`;
+  const files = git(root, "ls-files", "-z", "--", coreTestsDirectory).split("\0").filter(Boolean).map((file) => file.slice(prefix.length));
+  const refused = files.map((path) => [path, refusedCoreTestPath(path, moduleId)]).filter(([, reason]) => reason);
+  if (refused.length) throw new Error(`${coreTestsDirectory}/ cannot be copied into Core: ${refused.map(([path, reason]) => `${path} ${reason}`).join("; ")}`);
+  const originals = new Map(); const created = [];
+  for (const path of files) {
+    const target = join(coreRoot, ...path.split("/"));
+    originals.set(target, existsSync(target) ? readFileSync(target) : undefined);
+    const missing = [];
+    for (let directory = dirname(target); !existsSync(directory); directory = dirname(directory)) missing.unshift(directory);
+    created.push(...missing);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(root, coreTestsDirectory, ...path.split("/")), target);
+  }
+  if (files.length) console.log(`Copied ${files.length} Core-side test file(s) from ${coreTestsDirectory}/ into Core (${[...originals.values()].filter(Boolean).length} replacing Core's copy)`);
+  return () => {
+    for (const [target, original] of originals) original === undefined ? rmSync(target, { force: true }) : writeFileSync(target, original);
+    for (const directory of created.reverse()) { try { rmdirSync(directory); } catch { /* not empty */ } }
+  };
+}
+
 /** Clone the public plugin repositories Core pins, without credentials, for Core's local-checkout lookup. */
 function preparePluginCheckouts(coreRoot, ownRepository) {
   const repositories = corePluginRepositories(coreRoot, ownRepository);
@@ -80,7 +121,8 @@ function verify({ core, mode, unpinned = false }) {
   if (typeof moduleId !== "string" || !/^[a-z][a-z0-9-]*$/.test(moduleId)) throw new Error("package.json lancerlogin.moduleId is missing");
   if (!parseVersion(pkg.version)) throw new Error(`package.json version ${pkg.version} must be X.Y.Z or X.Y.Z-beta.N`);
   const coreRoot = resolve(core);
-  if (!existsSync(join(coreRoot, "scripts", "run-module-tests.mjs")) || !existsSync(join(coreRoot, "module-tests", `${moduleId}.json`))) throw new Error(`${coreRoot} is not a LancerLogin Core checkout with a module gate for ${moduleId}`);
+  const manifest = [join(coreRoot, "module-tests", `${moduleId}.json`), join(pluginRoot, coreTestsDirectory, "module-tests", `${moduleId}.json`)];
+  if (!existsSync(join(coreRoot, "scripts", "run-module-tests.mjs")) || !manifest.some((path) => existsSync(path))) throw new Error(`${coreRoot} is not a LancerLogin Core checkout with a module gate for ${moduleId}`);
   const commit = git(pluginRoot, "rev-parse", "HEAD");
   if (git(pluginRoot, "status", "--porcelain", "--untracked-files=no")) throw new Error("Commit or discard changes first: verification composes the committed plugin, not the working tree");
   const coreCommit = existsSync(join(coreRoot, ".git")) ? git(coreRoot, "rev-parse", "HEAD") : undefined;
@@ -102,11 +144,14 @@ function verify({ core, mode, unpinned = false }) {
   const checkouts = env.LANCERLOGIN_PLUGIN_TOKEN || env.LANCERLOGIN_PLUGIN_CHECKOUTS ? undefined : preparePluginCheckouts(coreRoot, config.repository);
   if (checkouts) env.LANCERLOGIN_PLUGIN_CHECKOUTS = checkouts;
   console.log(`Verifying ${moduleId} ${pkg.version} at ${commit} against Core ${config.core.repository} ${coreCommit === config.core.commit ? pinned : coreCommit ?? "(unknown)"} (${mode})`);
+  let restoreCoreTests;
   try {
+    restoreCoreTests = overlayCoreTests(coreRoot, moduleId);
     const result = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "verify:module", "--", mode, moduleId], { cwd: coreRoot, env, stdio: "inherit", shell: process.platform === "win32" });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`Core's ${mode} module gate failed for ${moduleId}`);
   } finally {
+    if (restoreCoreTests) restoreCoreTests();
     if (checkouts) rmSync(checkouts, { recursive: true, force: true });
   }
   console.log(`${moduleId} ${commit} passed Core's ${mode} module gate.`);
