@@ -146,7 +146,7 @@ Run the same gate locally from a clean commit with a Core checkout beside it: `g
 3. Tag the commit and push the tag: `git tag vX.Y.Z <commit>` and `git push origin vX.Y.Z`.
 4. **Release plugin** (`.github/workflows/release.yml`) checks the version, notes, changelog and release commit, requires the successful Verify run for that exact commit, and prepares a draft release with the patch notes.
 5. Publish from a checkout of this repository with your GitHub CLI login: `node scripts/plugin-release.mjs publish vX.Y.Z` to check, then `node scripts/plugin-release.mjs publish vX.Y.Z --publish`. Publication requires immutable releases to be enabled, rechecks the tag, commit, Verify run and notes, publishes beta releases as prereleases, and makes a stable release Latest only when it is higher than the current Latest.
-6. Update Outreach's pin in LancerLogin Core's `scripts/official-modules.json` with `npm run plugins:resolve -- --selection scripts/official-modules.json --track stable` in a Core change, so the next LancerLogin release ships it.
+6. From the LancerLogin release after v2.1.0-beta.22, nothing more is needed in LancerLogin Core: installations follow this plugin's releases, and each update installs the newest release their LancerLogin can run, going by `lancerlogin.core`. Core refreshes the version it ships with when it next cuts a release. An installation on v2.1.0-beta.22 or earlier still gets this plugin through the commit its LancerLogin release pins.
 
 ## License
 
