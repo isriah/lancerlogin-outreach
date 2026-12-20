@@ -2,6 +2,10 @@
 
 All notable changes to the LancerLogin Outreach plugin. Versions follow LancerLogin's release rules: stable `X.Y.Z`, beta `X.Y.Z-beta.N`. Full patch notes for each release are in [docs/releases](docs/releases/README.md).
 
+## [1.5.1] - 2026-12-19
+
+No visible changes. The plugin now carries its LancerLogin-side tests, including its browser tests, so they change together with the behaviour they test. Needs Core 2.1.0-beta.23 or later, the first release that can build a plugin carrying them; installations on that release or later receive this version as a module update. No migration. [Release notes](docs/releases/v1.5.1.md).
+
 ## [1.5.0] - 2026-12-17
 
 Members can log hours from a Discord form, check in to and out of an event with `/outreach-checkin`, and ask for a correction by editing their entry's times. Staff see each correction as a before and after with the member's new total and approve it in one click; a Staff note is optional. A Discord correction request without a receipt, which could never be resolved, can now be. Needs Core 2.1.0-beta.21 or later (module SDK 1.17.0). Adds two migrations; backups use version 7. [Release notes](docs/releases/v1.5.0.md).
