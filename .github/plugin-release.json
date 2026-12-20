@@ -3,7 +3,7 @@
   "title": "LancerLogin Outreach plugin",
   "core": {
     "repository": "isriah/LancerLogin",
-    "tag": "v2.1.0-beta.22",
-    "commit": "7a41caffe10881cc86ac1d05afba7f42015a8efc"
+    "tag": "v2.1.0-beta.23",
+    "commit": "d6f7f6070eba01b843fb7218adc1ece78ed99721"
   }
 }

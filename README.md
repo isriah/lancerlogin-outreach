@@ -30,7 +30,8 @@ Outreach is LancerLogin's first official plugin. Every installation build includ
 | 1.2.x | `>=2.1.0-beta.3 <3.0.0` (Core 2.1.0-beta.3, the first Core with module SDK 1.2.0 and its shared FIRST connection, `services.first`, and later 2.x releases) | 1 |
 | 1.3.x | `>=2.1.0-beta.7 <3.0.0` (Core 2.1.0-beta.7, the first Core with module SDK 1.5.0, and later 2.x releases) | 1 |
 | 1.4.x | `>=2.1.0-beta.7 <3.0.0` (Core 2.1.0-beta.7, the first Core with module SDK 1.5.0, and later 2.x releases) | 1 |
-| 1.5.x | `>=2.1.0-beta.21 <3.0.0` (Core 2.1.0-beta.21, the first Core with module SDK 1.17.0, and later 2.x releases) | 1 |
+| 1.5.0 | `>=2.1.0-beta.21 <3.0.0` (Core 2.1.0-beta.21, the first Core with module SDK 1.17.0, and later 2.x releases) | 1 |
+| 1.5.1 and later 1.5.x | `>=2.1.0-beta.23 <3.0.0` (Core 2.1.0-beta.23, the first Core that composes a plugin carrying its browser specs in `core-tests/`, and later 2.x releases) | 1 |
 
 The supported Core range is the `lancerlogin.core` field in `package.json`. Composition refuses this plugin for a Core outside that range, before an installation build or web update starts. React and `@lancerlogin/module-sdk` are peer dependencies provided by Core; the `@lancerlogin/module-sdk` range also refuses a Core whose SDK is too old.
 
@@ -127,7 +128,7 @@ Patch notes for each stable and beta release are in [docs/releases](docs/release
 
 ## Continuous integration
 
-**Verify** (`.github/workflows/ci.yml`) runs on every push to `main`, every pull request and on demand. It checks out the LancerLogin Core commit pinned in `.github/plugin-release.json` from the public [isriah/LancerLogin](https://github.com/isriah/LancerLogin) repository (currently Core `v2.1.0-beta.20`, pinned by its full commit SHA; the tag is recorded beside it for people), composes this plugin commit into it and runs Core's acceptance module gate for `hour-tracking` (`npm run verify:module -- acceptance hour-tracking`): the plugin's Core-side tests, browser specs, typechecks and builds. Plugin tests cannot skip in CI.
+**Verify** (`.github/workflows/ci.yml`) runs on every push to `main`, every pull request and on demand. It checks out the LancerLogin Core commit pinned in `.github/plugin-release.json` from the public [isriah/LancerLogin](https://github.com/isriah/LancerLogin) repository (currently Core `v2.1.0-beta.23`, pinned by its full commit SHA; the tag is recorded beside it for people), composes this plugin commit into it and runs Core's acceptance module gate for `hour-tracking` (`npm run verify:module -- acceptance hour-tracking`): the plugin's Core-side tests, browser specs, typechecks and builds. Plugin tests cannot skip in CI.
 
 Verify also runs a second, non-blocking entry, **verify against Core main**: the same checks with this commit composed into the `main` branch of that Core repository. It shows a change in Core that breaks this plugin before the pin moves. Core main can change without this plugin changing, so a failure there doesn't block pull requests or releases (they require the pinned `verify` job), but it is a warning to act on: fix the plugin, or report the Core change.
 
