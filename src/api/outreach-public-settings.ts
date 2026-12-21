@@ -1,5 +1,6 @@
 import type { D1Database } from "@lancerlogin/module-sdk/api";
 import { HttpError } from "@lancerlogin/module-sdk/api";
+import { activeMemberByTypedId, coreTypedLookup } from "./outreach-member-lookup.ts";
 
 export type MemberValidationMode = "off" | "validity" | "name";
 const installationId = "primary";
@@ -65,13 +66,15 @@ export async function validatePublicMember(db: D1Database, input: unknown, now: 
     if (current.memberValidation === "off" || current.revision !== settings.revision) return { status: 200, body: { mode: "off" } };
     return { status: 429, body: { error: "Member-ID checks are busy. Try again in a minute.", code: "validation_rate_limited" } };
   }
-  // Validity-only never selects a name, including through hidden response fields.
-  const member = await db.prepare(settings.memberValidation === "name"
-    ? "SELECT trim(first_name||' '||last_name) AS name FROM members WHERE installation_id=? AND external_id=? AND active=1 LIMIT 1"
-    : "SELECT 1 AS valid FROM members WHERE installation_id=? AND external_id=? AND active=1 LIMIT 1")
-    .bind(installationId, memberExternalId.trim()).first<{ name?: string }>();
+  // The same lookup the form's submit uses, so an ID a member had before an Admin changed it checks as valid too.
+  // Validity-only never returns a name, including through hidden response fields, and selects none for an ID a member
+  // holds now: only an ID that needs Core's lookup (a former ID, other capitals) is read through it.
+  const member = settings.memberValidation === "validity"
+    ? await db.prepare("SELECT 1 AS valid FROM members WHERE installation_id=? AND external_id=? AND active=1 LIMIT 1").bind(installationId, memberExternalId.trim()).first<{ valid: number }>()
+      ?? (coreTypedLookup() && await activeMemberByTypedId(db, installationId, memberExternalId) ? { valid: 1 } : null)
+    : await activeMemberByTypedId(db, installationId, memberExternalId).then((found) => found ? { name: `${found.firstName} ${found.lastName}`.trim() } : null);
   const current = await readPublicFormSettings(db);
   const enabled = await db.prepare("SELECT generation FROM platform_modules WHERE installation_id=? AND module_id='hour-tracking' AND phase='enabled'").bind(installationId).first<{ generation: number }>();
   if (!enabled || enabled.generation !== module.generation || current.memberValidation !== settings.memberValidation || current.revision !== settings.revision) return { status: 200, body: { mode: "off" } };
-  return { status: 200, body: { mode: settings.memberValidation, valid: Boolean(member), ...(settings.memberValidation === "name" && member ? { name: member.name } : {}) } };
+  return { status: 200, body: { mode: settings.memberValidation, valid: Boolean(member), ...(settings.memberValidation === "name" && member && "name" in member ? { name: member.name } : {}) } };
 }
