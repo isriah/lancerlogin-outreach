@@ -4,6 +4,7 @@ import { HttpError } from "@lancerlogin/module-sdk/api";
 import { outreachPrograms } from "../shared/outreach-programs.ts";
 import { outreachDayStartsAt } from "../shared/outreach-reporting.ts";
 import { checkFirstTeam, type FirstTeamLookup } from "./outreach-first.ts";
+import { activeMemberByTypedId } from "./outreach-member-lookup.ts";
 import { archivedTeamForMembers, closedActivityForMembers, ensureOtherServiceActivity, ensureSupportedTeam, ensureTeamSupportActivity, findOtherServiceActivity, findSupportedTeams, findTeamSupportActivity } from "./outreach-team-support.ts";
 
 type Row = Record<string, unknown>;
@@ -137,7 +138,8 @@ const snapshotSql = `json_object(
 
 async function resolveMember(db: D1Database, contextValue: OutreachEntryContext, input: Row) {
   if (contextValue.channel === "staff") return db.prepare("SELECT id,active,external_id AS externalId FROM members WHERE installation_id=? AND id=?").bind(installationId, text(input.memberId)).first<Row>();
-  if (contextValue.channel === "public") return db.prepare("SELECT id,active,external_id AS externalId FROM members WHERE installation_id=? AND external_id=? AND active=1").bind(installationId, text(input.memberExternalId, 80)).first<Row>();
+  // A typed member ID: Core's lookup also finds a member by an ID they had before an Admin changed it.
+  if (contextValue.channel === "public") { const member = await activeMemberByTypedId(db, installationId, text(input.memberExternalId, 80)); return member ? { id: member.id, active: 1, externalId: member.externalId } as Row : null; }
   const discordUserId = text(contextValue.discordUserId, 24);
   if (!/^\d{10,24}$/.test(discordUserId)) throw new HttpError(400, "Linked member identity is unavailable");
   return db.prepare("SELECT id,active,external_id AS externalId FROM members WHERE installation_id=? AND discord_user_id=? AND active=1").bind(installationId, discordUserId).first<Row>();
@@ -263,7 +265,8 @@ export async function submitOutreachEntry(db: D1Database, contextValue: Outreach
   const attribution = contextValue.channel === "staff" ? "staff_recorded" : contextValue.channel === "public" ? "self_asserted" : "linked_discord";
   const entryValues = [String(member.id), String(activity.id), serviceDate, settings.timeZone, resolved.startLocal, resolved.endLocal, resolved.startOccurrence, resolved.endOccurrence, resolved.startMs, resolved.endMs, resolved.startOffsetSeconds, resolved.endOffsetSeconds, resolved.durationMinutes, notes, timing];
   const auditId = crypto.randomUUID(); const channelIdentityGuard = contextValue.channel === "staff" ? "" : contextValue.channel === "public" ? "AND active=1 AND external_id=?" : "AND active=1 AND discord_user_id=?";
-  const identityGuardValue = contextValue.channel === "public" ? text(inputValue.memberExternalId, 80) : contextValue.channel === "discord" ? contextValue.discordUserId : undefined;
+  // The public guard rechecks the member's current ID, which the typed one may not be (a former ID, or other capitals).
+  const identityGuardValue = contextValue.channel === "public" ? String(member.externalId) : contextValue.channel === "discord" ? contextValue.discordUserId : undefined;
   const reopenGuard = reopened ? "AND EXISTS(SELECT 1 FROM hours_reopen_windows WHERE installation_id=? AND revoked=0 AND starts_ms<=? AND expires_ms>? AND (activity_id IS NULL OR activity_id=?))" : "";
   const guardValues: unknown[] = [installationId, settings.revision, settings.reportingDays, installationId, settings.timeZone, installationId, member.id, ...(identityGuardValue === undefined ? [] : [identityGuardValue]), installationId, activity.id, activity.revision, ...(reopened ? [installationId, now, now, activity.id] : []), ...checkInValues, installationId, contextValue.channel, keyHash];
   try {

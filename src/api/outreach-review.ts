@@ -4,6 +4,7 @@ import type { D1Database } from "@lancerlogin/module-sdk/api";
 import { HttpError } from "@lancerlogin/module-sdk/api";
 import { outreachDurationMinutes, outreachEntryRoute, resolveOutreachTiming, revisedOutreachTiming, submitOutreachEntry } from "./outreach-entries.ts";
 import { displayTime } from "../shared/outreach-discord-time.ts";
+import { activeMemberByTypedId } from "./outreach-member-lookup.ts";
 import { outreachReportHours } from "../shared/outreach-discord-report.ts";
 
 type Row = Record<string, unknown>;
@@ -64,8 +65,9 @@ export async function requestOutreachCorrection(db: D1Database, context: Outreac
   if (context.channel === "discord" && !/^\d{10,24}$/.test(identity)) throw new HttpError(400, "Linked member identity is unavailable");
   const keyHash = await sha256(idempotencyKey); const fingerprint = await sha256(canonical({ ...inputValue, channel: context.channel, identity }));
   const saved = await correctionReceipt(db, context.channel, keyHash, fingerprint); if (saved) return { status: 200, body: saved };
+  // A typed member ID: Core's lookup also finds a member by an ID they had before an Admin changed it.
   const member = context.channel === "public"
-    ? await db.prepare("SELECT id FROM members WHERE installation_id=? AND external_id=? AND active=1").bind(installationId, identity).first<{ id: string }>()
+    ? await activeMemberByTypedId(db, installationId, identity)
     : await db.prepare("SELECT id FROM members WHERE installation_id=? AND discord_user_id=? AND active=1").bind(installationId, identity).first<{ id: string }>();
   if (!member) throw new HttpError(400, "Member identity is unavailable");
   let entry = receiptId ? await db.prepare(`SELECT ${correctionEntryColumns} FROM hours_entries
@@ -121,7 +123,7 @@ export async function requestOutreachCorrection(db: D1Database, context: Outreac
           AND (? IS NULL OR EXISTS(SELECT 1 FROM hours_activities WHERE installation_id=? AND id=?))
           AND NOT EXISTS(SELECT 1 FROM hours_correction_requests WHERE installation_id=? AND channel=? AND key_hash=?)`)
         .bind(installationId, id, context.channel, attribution, member.id, entryId, serviceDate ?? activity?.serviceDate ?? entry?.serviceDate ?? null, message, keyHash, fingerprint, createdAt, activityId, kind, proposedStart, proposedEnd, proposedMinutes, note,
-          installationId, member.id, identity, entryId, installationId, entryId, member.id, activityId, installationId, activityId, installationId, context.channel, keyHash),
+          installationId, member.id, "externalId" in member ? member.externalId : identity, entryId, installationId, entryId, member.id, activityId, installationId, activityId, installationId, context.channel, keyHash),
       db.prepare("INSERT INTO audit_log(id,installation_id,actor_user_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,?,NULL,'outreach.correction_requested','outreach_correction',?,?,? WHERE changes()=1").bind(auditId, installationId, id, JSON.stringify({ channel: context.channel, hasReceipt: Boolean(entryId), kind }), createdAt),
     ]);
     if (results.some((result) => result.meta?.changes !== 1)) throw new HttpError(409, "Correction identity or eligibility changed; retry the exact request");
