@@ -32,6 +32,7 @@ Outreach is LancerLogin's first official plugin. Every installation build includ
 | 1.4.x | `>=2.1.0-beta.7 <3.0.0` (Core 2.1.0-beta.7, the first Core with module SDK 1.5.0, and later 2.x releases) | 1 |
 | 1.5.0 | `>=2.1.0-beta.21 <3.0.0` (Core 2.1.0-beta.21, the first Core with module SDK 1.17.0, and later 2.x releases) | 1 |
 | 1.5.1 and later 1.5.x | `>=2.1.0-beta.23 <3.0.0` (Core 2.1.0-beta.23, the first Core that composes a plugin carrying its browser specs in `core-tests/`, and later 2.x releases) | 1 |
+| 1.6.x | `>=2.1.0-beta.23 <3.0.0` (as 1.5.1; finding a member by a former ID needs Core 2.1.0-beta.24, the first Core with module SDK 1.19.0) | 1 |
 
 The supported Core range is the `lancerlogin.core` field in `package.json`. Composition refuses this plugin for a Core outside that range, before an installation build or web update starts. React and `@lancerlogin/module-sdk` are peer dependencies provided by Core; the `@lancerlogin/module-sdk` range also refuses a Core whose SDK is too old.
 

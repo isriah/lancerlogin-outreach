@@ -2,6 +2,7 @@
 
 Every stable or beta release tag has a matching `vX.Y.Z.md` or `vX.Y.Z-beta.N.md` file in this directory. The release is published with it as the GitHub release body. Start with a plain-English summary, followed by Bugs fixed, Features added and Features removed. Include update or repair instructions only when specific user action is required.
 
+- [v1.6.0](v1.6.0.md) - The public form and public corrections find a member by a former ID
 - [v1.5.1](v1.5.1.md) - No visible changes; the plugin carries its own LancerLogin-side tests
 - [v1.5.0](v1.5.0.md) - Discord forms, check-in and check-out, and corrections that carry the change with one-click approval
 - [v1.4.2](v1.4.2.md) - A one-activity calendar day opens its activity, no Discord publishing for Events that have started, and plain activity names on the public form
