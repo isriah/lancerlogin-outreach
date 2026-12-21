@@ -66,13 +66,17 @@ export async function validatePublicMember(db: D1Database, input: unknown, now: 
     if (current.memberValidation === "off" || current.revision !== settings.revision) return { status: 200, body: { mode: "off" } };
     return { status: 429, body: { error: "Member-ID checks are busy. Try again in a minute.", code: "validation_rate_limited" } };
   }
-  // The same lookup the form's submit uses, so an ID a member had before an Admin changed it checks as valid too.
-  // Validity-only never returns a name, including through hidden response fields, and selects none for an ID a member
-  // holds now: only an ID that needs Core's lookup (a former ID, other capitals) is read through it.
+  // An anonymous check reveals no more than before: it answers for IDs members hold now, and a former ID checks as not
+  // valid, so nobody can probe who used to hold an ID (the form's submit still accepts one). The exact ID is read first,
+  // as before; only an ID in other capitals goes through Core's lookup. Validity-only never returns a name, including
+  // through hidden response fields, and selects none for an exact ID.
+  const typed = memberExternalId.trim();
+  const currentHolder = async () => { const found = coreTypedLookup() ? await activeMemberByTypedId(db, installationId, typed) : null; return found && !found.formerId ? found : null; };
   const member = settings.memberValidation === "validity"
-    ? await db.prepare("SELECT 1 AS valid FROM members WHERE installation_id=? AND external_id=? AND active=1 LIMIT 1").bind(installationId, memberExternalId.trim()).first<{ valid: number }>()
-      ?? (coreTypedLookup() && await activeMemberByTypedId(db, installationId, memberExternalId) ? { valid: 1 } : null)
-    : await activeMemberByTypedId(db, installationId, memberExternalId).then((found) => found ? { name: `${found.firstName} ${found.lastName}`.trim() } : null);
+    ? await db.prepare("SELECT 1 AS valid FROM members WHERE installation_id=? AND external_id=? AND active=1 LIMIT 1").bind(installationId, typed).first<{ valid: number }>()
+      ?? (await currentHolder() ? { valid: 1 } : null)
+    : await db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM members WHERE installation_id=? AND external_id=? AND active=1 LIMIT 1").bind(installationId, typed).first<{ name: string }>()
+      ?? await currentHolder().then((found) => found ? { name: `${found.firstName} ${found.lastName}`.trim() } : null);
   const current = await readPublicFormSettings(db);
   const enabled = await db.prepare("SELECT generation FROM platform_modules WHERE installation_id=? AND module_id='hour-tracking' AND phase='enabled'").bind(installationId).first<{ generation: number }>();
   if (!enabled || enabled.generation !== module.generation || current.memberValidation !== settings.memberValidation || current.revision !== settings.revision) return { status: 200, body: { mode: "off" } };

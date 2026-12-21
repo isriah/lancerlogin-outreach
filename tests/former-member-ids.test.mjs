@@ -48,12 +48,16 @@ test("a correction typed with a member's former ID is that member's", async () =
   assert.equal(db.raw.prepare("SELECT requester_member_id AS member FROM hours_correction_requests").get().member, "member-a");
 });
 
-test("the member ID check accepts a former ID, and names the member only in name mode", async () => {
+test("the anonymous member ID check reveals nothing about former IDs: one checks as not valid, with the same answer shape", async () => {
   const db = database();
   const check = async (memberExternalId) => (await publicPost(db, "member-validation", { memberExternalId })).body;
   db.raw.exec("UPDATE hours_public_form_settings SET member_validation='validity',revision=1");
-  assert.deepEqual(await check("TEST-OLD"), { mode: "validity", valid: true });
+  assert.deepEqual(await check("TEST-OLD"), { mode: "validity", valid: false });
   assert.deepEqual(await check("TEST-GONE"), { mode: "validity", valid: false });
+  assert.deepEqual(await check("test-a"), { mode: "validity", valid: true });
   db.raw.exec("UPDATE hours_public_form_settings SET member_validation='name',revision=2");
-  assert.deepEqual(await check("test-old"), { mode: "name", valid: true, name: "Test Student A" });
+  assert.deepEqual(await check("TEST-OLD"), { mode: "name", valid: false });
+  assert.deepEqual(await check("test-old"), { mode: "name", valid: false });
+  assert.deepEqual(await check("TEST-A"), { mode: "name", valid: true, name: "Test Student A" });
+  assert.deepEqual(await check("test-a"), { mode: "name", valid: true, name: "Test Student A" });
 });

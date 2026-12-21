@@ -1,8 +1,8 @@
 import * as sdk from "@lancerlogin/module-sdk/api";
 import type { D1Database } from "@lancerlogin/module-sdk/api";
 
-/** An active member found by the member ID someone typed. `externalId` is the member's current ID. */
-export type TypedMember = { id: string; externalId: string; firstName: string; lastName: string };
+/** An active member found by the member ID someone typed. `externalId` is the member's current ID; `formerId` is true when the typed ID is one they had before. Never send `formerId` to an anonymous caller. */
+export type TypedMember = { id: string; externalId: string; firstName: string; lastName: string; formerId?: boolean };
 type CoreTypedLookup = (db: D1Database, installationId: string, typedId: string) => Promise<TypedMember | null>;
 
 /**
@@ -24,7 +24,7 @@ export async function activeMemberByTypedId(db: D1Database, installationId: stri
   const lookup = coreTypedLookup();
   if (lookup) {
     const member = await lookup(db, installationId, typed);
-    return member ? { id: member.id, externalId: member.externalId, firstName: member.firstName, lastName: member.lastName } : null;
+    return member ? { id: member.id, externalId: member.externalId, firstName: member.firstName, lastName: member.lastName, formerId: member.formerId === true } : null;
   }
   return await db.prepare("SELECT id,external_id AS externalId,first_name AS firstName,last_name AS lastName FROM members WHERE installation_id=? AND external_id=? AND active=1 LIMIT 1")
     .bind(installationId, typed).first<TypedMember>() ?? null;
