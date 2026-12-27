@@ -9,13 +9,15 @@ test("Outreach duration units default and upgrade member reports to hours while 
   const current = defaultReportDefinition(false, "outreach.members");
   assert.deepEqual(current.columns.find((column) => column.key === "outreach.member.minutes"), { key: "outreach.member.minutes", unit: "hours" });
   assert.equal(reportColumnLabel(current.columns[1]!, new Map()), "Outreach hours");
-  assert.deepEqual(formatReportCellForColumn(current.columns[1]!, { text: "70", sortValue: 70 }), { text: "1.17", sortValue: 1.17 });
+  // Core 2.1.0-beta.26 and later also keep the exact minutes beside the rounded hours.
+  const shown = (column: ReportDefinition["columns"][number]) => { const { text, sortValue } = formatReportCellForColumn(column, { text: "70", sortValue: 70 }); return { text, sortValue }; };
+  assert.deepEqual(shown(current.columns[1]!), { text: "1.17", sortValue: 1.17 });
 
   const existing = structuredClone(current);
   delete existing.columns[1]!.unit;
   const upgraded = validateReportDefinition(existing, labels).definition!;
   assert.deepEqual(upgraded.columns[1], { key: "outreach.member.minutes", unit: "hours" });
-  assert.deepEqual(formatReportCellForColumn(upgraded.columns[1]!, { text: "70", sortValue: 70 }), { text: "1.17", sortValue: 1.17 });
+  assert.deepEqual(shown(upgraded.columns[1]!), { text: "1.17", sortValue: 1.17 });
 
   const existingActivity = defaultReportDefinition(false, "outreach.activities");
   delete existingActivity.columns.find((column) => column.key === "outreach.activity.minutes")!.unit;

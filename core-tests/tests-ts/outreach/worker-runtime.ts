@@ -9,7 +9,10 @@ import { FakeDatabase, request, seedInstallationBackupFoundation, sessionCookie,
 import { passwordCredential } from "../fixtures/passwords.ts";
 import { bundledModuleRegistry } from "../../packages/shared/src/module-platform.ts";
 
-// Core owns exactly these six guild commands. Enabled modules add their own, so the managed list is derived from the
+// "List reactions" and command setup in stages both came with Core 2.1.0-beta.26, so an earlier Core has no such file.
+const reactionsFile = "../../apps/api/src/worker/discord-reactions.ts";
+const listReactions = await import(reactionsFile).then((module) => module.listReactionsCommand as string, (error: { code?: string }) => { if (error.code === "ERR_MODULE_NOT_FOUND") return undefined; throw error; });
+// Core owns exactly these guild commands. Enabled modules add their own, so the managed list is derived from the
 // registry rather than pinned here: a plugin that adds a command must not break these tests.
 const coreDiscordCommands = [
   { name: "pair", type: 1, description: "Link your Discord account to your LancerLogin member ID", options: [{ name: "member-id", description: "Your LancerLogin member ID", type: 3, required: true }] },
@@ -18,14 +21,16 @@ const coreDiscordCommands = [
   { name: "checkin", type: 1, description: "Check in to the meeting that is open now", options: [{ name: "code", description: "The meeting's check-in code, if the host shared one", type: 3, required: false }] },
   { name: "checkout", type: 1, description: "Check out of the meeting you checked in to" },
   { name: "label", type: 1, description: "Associate a Discord role with a matching LancerLogin label", options: [{ name: "role", description: "Discord role to associate", type: 8, required: true }] },
+  ...(listReactions ? [{ name: listReactions, type: 3, default_member_permissions: "8192" }] : []),
 ];
 // Each module command exactly as its manifest declares it, in the JSON form Discord receives.
 const moduleDiscordCommands = bundledModuleRegistry.modules.flatMap((module) => module.discordCommands).map((command) => JSON.parse(JSON.stringify(command)) as { name: string });
-const managedDiscordCommandNames = [...coreDiscordCommands, ...moduleDiscordCommands].map((command) => command.name);
+const managedDiscordCommands = [...coreDiscordCommands, ...moduleDiscordCommands];
+const managedDiscordCommandNames = managedDiscordCommands.map((command) => command.name);
 const managedDiscordCommandCount = managedDiscordCommandNames.length;
 
 function assertManagedDiscordCommandBodies(bodies: unknown[]) {
-  // Core's four commands come first, exactly.
+  // Core's commands come first, exactly.
   assert.deepEqual(bodies.slice(0, coreDiscordCommands.length), coreDiscordCommands);
   // Then every module command, once each, with its declared body.
   assert.deepEqual(bodies.slice(coreDiscordCommands.length), moduleDiscordCommands);
@@ -280,10 +285,13 @@ test("Discord verification reconciles Core's and every module's managed guild co
   };
   try {
     const started = await worker.fetch(request("/admin/integrations/discord/verify/start", {}, { method: "POST", cookie: await sessionCookie("admin") }), env);
-    assert.equal(started.status, 202); assert.match(outbound[0].input, /users\/@me$/); assert.match(outbound[1].input, /oauth2\/applications\/@me$/); assert.match(outbound[2].input, /guilds\/123456789012345678$/); assert.match(outbound[3].input, /channels\/223456789012345678$/); assert.match(outbound[4].input, /applications\/103456789012345678\/guilds\/123456789012345678\/commands$/); assert.equal(outbound[4].init?.method, "GET"); const posts = outbound.slice(5, 5 + managedDiscordCommandCount); assert.deepEqual(posts.map((call) => call.init?.method), managedDiscordCommandNames.map(() => "POST")); assert.match(outbound[5 + managedDiscordCommandCount].input, /commands$/); assert.equal(outbound[5 + managedDiscordCommandCount].init?.method, "GET"); assert.match(outbound[6 + managedDiscordCommandCount].input, /channels\/223456789012345678\/messages$/);
+    assert.equal(started.status, 202); assert.match(outbound[0].input, /users\/@me$/); assert.match(outbound[1].input, /oauth2\/applications\/@me$/); assert.match(outbound[2].input, /guilds\/123456789012345678$/); assert.match(outbound[3].input, /channels\/223456789012345678$/); assert.match(outbound[4].input, /applications\/103456789012345678\/guilds\/123456789012345678\/commands$/); assert.equal(outbound[4].init?.method, "GET"); 
+    // Core 2.1.0-beta.26 and later add a few commands in each run, so verification sends the first of them, in order.
+    const posted = outbound.slice(5).findIndex((call) => call.init?.method !== "POST"); assert.ok(posted > 0); if (!listReactions) assert.equal(posted, managedDiscordCommandCount);
+    const posts = outbound.slice(5, 5 + posted); assert.match(outbound[5 + posted].input, /commands$/); assert.equal(outbound[5 + posted].init?.method, "GET"); assert.match(outbound[6 + posted].input, /channels\/223456789012345678\/messages$/);
     assert.equal(outbound.every(({ input }) => input.startsWith("https://discord.com/api/v10/")), true); assert.equal(outbound.some(({ input }) => /\/applications\/103456789012345678\/commands$/.test(input)), false);
-    assertManagedDiscordCommandBodies(posts.map((call) => JSON.parse(String(call.init?.body))));
-    const payload = JSON.parse(String(outbound[6 + managedDiscordCommandCount].init?.body)); const customId = payload.components[0].components[0].custom_id as string; const token = customId.slice("lancerlogin-verify:".length);
+    assert.deepEqual(posts.map((call) => JSON.parse(String(call.init?.body))), managedDiscordCommands.slice(0, posted));
+    const payload = JSON.parse(String(outbound[6 + posted].init?.body)); const customId = payload.components[0].components[0].custom_id as string; const token = customId.slice("lancerlogin-verify:".length);
     const challengeWrite = database.calls.find((call) => call.sql.includes("INSERT INTO integration_verification_challenges")); assert.ok(challengeWrite); assert.equal(challengeWrite.values[0], createHash("sha256").update(token).digest("base64url")); assert.equal(challengeWrite.values.includes(token), false);
     database.rows.set("FROM integration_verification_challenges", { challengeHash: challengeWrite.values[0], target: "123456789012345678", externalId: "verification-message-1", expiresAt: new Date(Date.now() + 60_000).toISOString() });
     const body = JSON.stringify({ type: 3, guild_id: "123456789012345678", data: { custom_id: customId }, member: { user: { id: "323456789012345678" } }, message: { id: "verification-message-1" } }); const timestamp = String(Math.floor(Date.now() / 1000)); const signature = sign(null, Buffer.from(timestamp + body), privateKey).toString("hex");
@@ -324,18 +332,23 @@ test("configured Discord integrations reconcile commands without resetting legac
     };
     try {
       assert.equal((await worker.fetch(request("/admin/integrations/discord/commands/reconcile", {}, { method: "POST", cookie: await sessionCookie("operator") }), env)).status, 403);
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      let attempts = 0;
+      const reconcile = async () => {
         const result = await worker.fetch(request("/admin/integrations/discord/commands/reconcile", {}, { method: "POST", cookie: await sessionCookie("admin") }), env);
-        assert.equal(result.status, 200); assert.deepEqual(await result.json(), { provider: "discord", reconciled: true, commands: managedDiscordCommandNames, removed: [] });
-      }
-      // Each attempt lists the commands before and after; only the first attempt creates them.
-      assert.equal(outbound.filter(({ input }) => input.endsWith("/commands")).length, managedDiscordCommandCount + 4);
+        attempts += 1; assert.equal(result.status, 200); const { commandProgress: _progress, ...body } = await result.json() as { reconciled: boolean; commandProgress?: unknown }; return body;
+      };
+      // Core 2.1.0-beta.26 and later set the commands up over several attempts.
+      let body = await reconcile(); while (!body.reconciled && attempts < 10) body = await reconcile();
+      const complete = { provider: "discord", reconciled: true, commands: managedDiscordCommandNames, removed: [] };
+      assert.deepEqual(body, complete); assert.deepEqual(await reconcile(), complete);
+      // Each attempt lists the commands before and after; the last one creates nothing.
+      assert.equal(outbound.filter(({ input }) => input.endsWith("/commands")).length, managedDiscordCommandCount + 2 * attempts);
       assert.equal(outbound.filter(({ input, init }) => input.endsWith("/commands") && init?.method === "POST").length, managedDiscordCommandCount);
       assert.equal(guildCommands[0].name, "unrelated");
       assert.ok(outbound.filter(({ input }) => input.endsWith("/commands")).every(({ input }) => input.endsWith(`/applications/${applicationId}/guilds/${guildId}/commands`)));
-      assert.equal(database.batches.length, 2);
+      assert.equal(database.batches.length, attempts);
       assert.equal(database.calls.some((call) => /UPDATE encrypted_integrations|integration_verification_challenges|discord_calendar_|UPDATE organization_settings/.test(call.sql)), false);
-      assert.equal(database.calls.filter((call) => call.values.includes("discord.commands_reconciled")).length, 2);
+      assert.equal(database.calls.filter((call) => call.values.includes("discord.commands_reconciled")).length, attempts);
     } finally { globalThis.fetch = originalFetch; }
   };
   await run();
@@ -357,13 +370,17 @@ test("verified Discord commands register automatically once for each command def
     throw new Error(`Unexpected Discord request: ${url}`);
   };
   try {
-    await worker.scheduled({ cron: "*/5 * * * *" }, env);
-    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, managedDiscordCommandCount + 2);
-    const saved = database.batches.flat().find((item) => item.sql.includes("'managed-commands'"));
+    // Core 2.1.0-beta.26 and later set the commands up over several passes and save the definition after the last one.
+    const savedDefinition = () => database.batches.flat().find((item) => item.sql.startsWith("INSERT INTO integration_state") && item.sql.includes("'managed-commands'"));
+    let passes = 0; while (!savedDefinition() && passes < 10) { await worker.scheduled({ cron: "*/5 * * * *" }, env); passes += 1; }
+    const setupRequests = managedDiscordCommandCount + 2 * passes;
+    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, setupRequests); assert.equal(guildCommands.length, managedDiscordCommandCount);
+    const saved = savedDefinition();
     assert.ok(saved);
-    database.rows.set("SELECT content_hash AS fingerprint FROM integration_state", { fingerprint: saved.values[1] });
+    // Core 2.1.0-beta.26 and later also read when the commands were last checked.
+    for (const query of ["SELECT content_hash AS fingerprint FROM integration_state", "SELECT content_hash AS fingerprint, MAX(updated_at"]) database.rows.set(query, { fingerprint: saved.values[1], checkedAt: saved.values[2] });
     await worker.scheduled({ cron: "*/5 * * * *" }, env);
-    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, managedDiscordCommandCount + 2);
+    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, setupRequests);
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -373,7 +390,7 @@ test("opening Integrations runs the guarded Discord command reconcile only while
     const database = new FakeDatabase();
     database.rows.set("FROM encrypted_integrations", { id: "discord-1", ...await encryptIntegration({ botToken: "discord-secret", applicationId, guildId, channelId }, sessionSecret), verifiedAt: "2026-09-04T00:01:00Z", enabled: 1 });
     // The status query reads back whatever success row the reconcile saved, as D1 would.
-    database.lists.set("state_key IN ('managed-commands', 'managed-commands-error')", () => { const saved = database.batches.flat().find((item) => item.sql.startsWith("INSERT INTO integration_state") && item.sql.includes("'managed-commands'")); return saved ? [{ stateKey: "managed-commands", externalId: saved.values[0], contentHash: saved.values[1], updatedAt: saved.values[2] }] : []; });
+    database.lists.set("state_key IN ('managed-commands', 'managed-commands-error'", () => { const saved = database.batches.flat().find((item) => item.sql.startsWith("INSERT INTO integration_state") && item.sql.includes("'managed-commands'")); return saved ? [{ stateKey: "managed-commands", externalId: saved.values[0], contentHash: saved.values[1], updatedAt: saved.values[2] }] : []; });
     // A maintenance pass already holding the attempt claim makes the conditional upsert change no rows.
     if (claimHeld) database.runChangeHandler = (sql) => sql.includes("'managed-commands-attempt'") ? 0 : 1;
     return { database, env: { APP_MODE: "configured", ALLOWED_ORIGIN: "https://dashboard.example.test", SESSION_KEY: sessionSecret, INTEGRATION_KEY: sessionSecret, DB: database } as unknown as Env };
@@ -392,15 +409,15 @@ test("opening Integrations runs the guarded Discord command reconcile only while
     const pending = await setup();
     assert.equal((await check(pending.env, "operator")).status, 403);
     assert.equal(outbound.length, 0);
-    const first = await check(pending.env);
-    assert.equal(first.status, 200);
-    const body = await first.json() as { commandStatus: string; commandsUpdatedAt?: string };
+    // Core 2.1.0-beta.26 and later stay pending until the last of several checks.
+    let checks = 0; let body: { commandStatus: string; commandsUpdatedAt?: string };
+    do { const result = await check(pending.env); checks += 1; assert.equal(result.status, 200); body = await result.json() as typeof body; } while (body.commandStatus === "pending" && checks < 10);
     assert.equal(body.commandStatus, "ready"); assert.ok(body.commandsUpdatedAt);
-    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, managedDiscordCommandCount + 2);
+    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, managedDiscordCommandCount + 2 * checks);
     assert.equal(pending.database.calls.filter((call) => call.sql.includes("INSERT INTO audit_log") && call.sql.includes("discord.commands_auto_reconciled")).length, 1);
     // Ready commands are not reconciled again when the page is opened later.
     assert.deepEqual(await (await check(pending.env)).json(), body);
-    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, managedDiscordCommandCount + 2);
+    assert.equal(outbound.filter((url) => url.endsWith("/commands")).length, managedDiscordCommandCount + 2 * checks);
 
     const overlapping = await setup(true); outbound.length = 0;
     assert.deepEqual(await (await check(overlapping.env)).json(), { commandStatus: "pending" });
