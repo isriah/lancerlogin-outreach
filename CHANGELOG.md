@@ -2,6 +2,10 @@
 
 All notable changes to the LancerLogin Outreach plugin. Versions follow LancerLogin's release rules: stable `X.Y.Z`, beta `X.Y.Z-beta.N`. Full patch notes for each release are in [docs/releases](docs/releases/README.md).
 
+## [1.6.1] - 2026-12-27
+
+No visible changes. The LancerLogin-side tests the plugin carries now also accept Core 2.1.0-beta.26, which has a newer backup format and sets up Discord commands in stages. Works with the same Core releases as 1.6.0; no migration. [Release notes](docs/releases/v1.6.1.md).
+
 ## [1.6.0] - 2026-12-21
 
 After an Admin changes a member's ID in LancerLogin, the public form and public correction requests find the member by a former ID, and by an ID typed in different capitals, on Core 2.1.0-beta.24 or later (module SDK 1.19.0). The form's member ID check still answers for current IDs only, so it never reveals who used to hold an ID. Works with the same Core releases as 1.5.1 and matches only current IDs on an older Core; no migration. [Release notes](docs/releases/v1.6.0.md).

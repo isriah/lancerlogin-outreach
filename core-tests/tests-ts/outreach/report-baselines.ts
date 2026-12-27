@@ -2,6 +2,7 @@
 // ReportingStartDateField, the report catalog, and backups.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { backupSchemaVersion } from "../../apps/api/src/worker/backup.ts";
 import worker from "../../apps/api/src/index.ts";
 import { createSessionCodec } from "../../apps/api/src/runtime-security.ts";
 import { backupClient, sessionSecret } from "../fixtures/backup-database.ts";
@@ -39,14 +40,16 @@ test("the report catalog lists each module's date and Outreach datasets name it 
   const catalog = await (await call(db, "/reports/catalog")).json() as { baseline: string; baselines: unknown; datasets: { id: string; baselineModule?: string }[] };
   assert.equal(catalog.baseline, "2026-09-01");
   assert.deepEqual(catalog.baselines, [{ moduleId: "attendance", label: "Attendance", startsOn: "2026-09-01" }, { moduleId: "hour-tracking", label: "Outreach", startsOn: "2026-08-15" }]);
-  assert.deepEqual(Object.fromEntries(catalog.datasets.map((dataset) => [dataset.id, dataset.baselineModule ?? null])), { "core.members": null, "core.combined-members": null, "attendance.members": "attendance", "outreach.members": "hour-tracking", "outreach.activities": "hour-tracking", "outreach.entries": "hour-tracking", "outreach.teams": "hour-tracking" });
+  // Core may add report sources of its own (2.1.0-beta.26 added attendance.meetings), so only these are fixed.
+  const baselines = Object.fromEntries(catalog.datasets.map((dataset) => [dataset.id, dataset.baselineModule ?? null])); delete baselines["attendance.meetings"];
+  assert.deepEqual(baselines, { "core.members": null, "core.combined-members": null, "attendance.members": "attendance", "outreach.members": "hour-tracking", "outreach.activities": "hour-tracking", "outreach.entries": "hour-tracking", "outreach.teams": "hour-tracking" });
 });
 
 test("installation backups carry Outreach's date and restore it", async (t) => {
   const db = new PluginDatabase(); t.after(() => db.raw.close()); const client = backupClient(worker, db);
   db.raw.exec("INSERT INTO module_report_baselines VALUES ('primary', 'hour-tracking', '2026-08-15', 2, '2026-10-01T00:00:00.000Z')");
   const backup = await client.backup("installation");
-  assert.equal(backup.schemaVersion, 58);
+  assert.equal(backup.schemaVersion, backupSchemaVersion);
   assert.deepEqual(backup.tables.module_report_baselines, [{ installation_id: "primary", module_id: "hour-tracking", starts_on: "2026-08-15", revision: 2, updated_at: "2026-10-01T00:00:00.000Z" }]);
   db.raw.exec("UPDATE module_report_baselines SET starts_on='2026-12-31'");
   const restored = await client.restore(backup); assert.equal(restored.status, 200, await restored.clone().text());

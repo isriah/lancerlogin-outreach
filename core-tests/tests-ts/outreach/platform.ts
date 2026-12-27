@@ -4,6 +4,7 @@
 // an existing installation's data, and historical backups that predate its plugin section.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { backupSchemaVersion } from "../../apps/api/src/worker/backup.ts";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -206,7 +207,7 @@ test("an installation that used first-party Outreach keeps its data and lifecycl
   assert.deepEqual([listed.phase, listed.workspaceReady, "unavailable" in listed], ["enabled", true, false]);
   // Its next backup carries Outreach in the plugin section, and that backup restores the same rows.
   const backup = await client.backup("installation");
-  assert.equal(backup.schemaVersion, 58);
+  assert.equal(backup.schemaVersion, backupSchemaVersion);
   const section = backup.externalModules.find((entry: { id: string }) => entry.id === "hour-tracking");
   assert.deepEqual({ ...section, tables: undefined }, { id: "hour-tracking", label: "Outreach Participation", contractVersion: 1, backupVersion: manifest.backup.version, source: outreachPlugin.available ? outreachPlugin.source : null, commit: outreachPlugin.available ? outreachPlugin.commit : null, tables: undefined });
   assert.deepEqual(section.tables.hours_activities.map((row: { id: string }) => row.id), ["activity-1"]);
